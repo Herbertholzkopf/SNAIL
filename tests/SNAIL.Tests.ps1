@@ -1010,6 +1010,15 @@ Test-Case 'Get-InstalledInstances: zwei Mandanten, BOM, ohne config.php / bin\co
     Assert-Equal 'muster' $a.Key; Assert-Equal 'Muster GmbH' $a.Name 'Name aus services.json'; Assert-Equal 21100 $a.Port
     Assert-Equal 'projekt' $a.Db.Name 'db aus info'; Assert-Equal 'https://muster.test/' $a.Url
     Assert-Equal 'http://alt/' $a.ServicesUrl
+    Assert ($null -eq $o.ExternHost -and $null -eq $a.ExternHost) 'info ohne extern: ExternHost $null (SNAIL aendert nichts)'
+    # info mit extern (Vorschlag A, Vorlage nach Freigabe)
+    $ext = Join-Path $ak 'mitextern'
+    New-Item -ItemType Directory -Path (Join-Path $ext 'bin') -Force | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $ext 'bin/console'), '<?php echo json_encode(["app" => ["service" => "auftragsprogramm", "installation" => "w3", "url" => "https://auftrag.muster.de/", "name" => "Auftrag", "version" => "1.0"], "paths" => ["data" => "D:\\AK\\x\\Data", "cache" => "D:\\AK\\x\\Cache", "logs" => "D:\\AK\\x\\Logs", "temp" => "D:\\AK\\x\\Temp", "services_json" => "C:\\AK\\services.json"], "db" => ["host" => "localhost", "port" => 5432, "name" => "a", "user" => "a_user"], "extern" => ["host" => " Ext.Auftrag.Muster.de "]]);')
+    [System.IO.File]::WriteAllText((Join-Path $ext 'config.php'), '<?php return [];')
+    $one = @(Get-InstalledInstances -ProgRoot $ak -PhpExe $PhpExe -Catalog $catalog.Services -Sites $sites -ServicesJson $sjf -Only 'mitextern')
+    Assert-Equal 'ext.auftrag.muster.de' $one[0].ExternHost 'aus info, getrimmt, klein'
+    Remove-Item -LiteralPath $ext -Recurse -Force
     $one = @(Get-InstalledInstances -ProgRoot $ak -PhpExe $PhpExe -Catalog $catalog.Services -Sites $sites -ServicesJson $sjf -Only 'projekt')
     Assert-Equal 'projekt' (($one | ForEach-Object Ordner) -join ',') '-Only: nur dieser Ordner (Erneut pruefen liest frisch)'
     Assert-Equal 'https://muster.test/' $one[0].Url
@@ -1465,6 +1474,45 @@ Test-Case 'Fertig (7.12.6): Hinweis auf die Ersteinrichtung nur mit Route GET /s
     }
     $sf = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Initialize-FinishPage' }, $true)
     Assert ($sf -and $sf.Extent.Text -match 'if \(\$r\.Success\)[\s\S]{0,200}Get-SetupHint') 'nur nach erfolgreichem Lauf'
+}
+Test-Case 'Externe Adresse (7.13): Hostname bewerten, extern_url in services.json, zweite IIS-Bindung nur bei Hostbindung' {
+    $u = Get-ExternState -ExternHost $null -AppUrl 'https://auftrag.muster.de/'
+    Assert (-not $u.Known -and $null -eq $u.Url) 'info ohne extern: nicht anfassen'
+    $off = Get-ExternState -ExternHost '' -AppUrl 'https://auftrag.muster.de/'
+    Assert ($off.Known -and $off.Ok -and $off.Url -eq '') 'leer: extern_url entfernen'
+    $ok = Get-ExternState -ExternHost 'Ext.Auftrag.Muster.de' -AppUrl 'https://auftrag.muster.de/'
+    Assert ($ok.Ok -and $ok.Host -eq 'ext.auftrag.muster.de' -and $ok.Url -eq 'https://ext.auftrag.muster.de/') $ok.Text
+    $same = Get-ExternState -ExternHost 'auftrag.muster.de' -AppUrl 'https://auftrag.muster.de/'
+    Assert (-not $same.Ok -and $null -eq $same.Url -and $same.Text -match 'derselbe Host') $same.Text
+    foreach ($bad in @('ext auftrag.de', 'https://ext.x.de', 'ext.x.de/pfad', 'localhost', '-ext.x.de', 'ext..x.de')) {
+        $b = Get-ExternState -ExternHost $bad -AppUrl 'https://a.de/'
+        Assert (-not $b.Ok -and $null -eq $b.Url) "ungueltig: $bad"
+    }
+    foreach ($x in @($ok, $same, $off)) { Assert ($x.Text -cmatch '^[\x20-\x7E]+$') "nur ASCII: $($x.Text)" }
+    # Bindungen
+    Assert-Equal 'notneeded' (Get-ExternBindingAction -Bindings 'http/*:21110:' -Port 21110 -ExternHost 'ext.a.de') 'SNAIL-Standard: nur Port'
+    Assert-Equal 'add' (Get-ExternBindingAction -Bindings 'http/*:21110:auftrag.a.de' -Port 21110 -ExternHost 'ext.a.de') 'hostgebunden'
+    Assert-Equal 'present' (Get-ExternBindingAction -Bindings 'http/*:21110:auftrag.a.de,http/*:21110:EXT.a.de' -Port 21110 -ExternHost 'ext.a.de')
+    Assert-Equal 'notneeded' (Get-ExternBindingAction -Bindings 'http/*:21110:,http/*:80:intern.a.de' -Port 21110 -ExternHost 'ext.a.de') 'Hostbindung auf anderem Port zaehlt nicht'
+    $f = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Set-ExternBinding' }, $true).Extent.Text
+    Assert ($f -notmatch '/-bindings') 'nie Bindungen entfernen'
+    Assert ($f -match "/\+bindings\.\[protocol='http',bindingInformation='\*:\$\{port\}:") 'appcmd +bindings'
+    # services.json
+    $svcA = [pscustomobject]@{ Key = 'auftragsprogramm'; Name = 'Auftragsprogramm'; Icon = 'box'; Tone = 'amber'; Description = '' }
+    $t = Merge-ServicesJson -Tree $null -Service $svcA -Installation ([pscustomobject]@{ Key = 'w3'; Name = 'W3'; Url = 'https://auftrag.a.de/'; ExternUrl = 'https://ext.a.de/' })
+    Assert-Equal 'https://ext.a.de/' $t['services'][0]['installations'][0]['extern_url']
+    $t = Merge-ServicesJson -Tree $t -Service $svcA -Installation ([pscustomobject]@{ Key = 'w3'; Name = 'W3'; Url = 'https://auftrag.a.de/'; ExternUrl = $null })
+    Assert-Equal 'https://ext.a.de/' $t['services'][0]['installations'][0]['extern_url'] 'unbekannt: bleibt'
+    $t = Merge-ServicesJson -Tree $t -Service $svcA -Installation ([pscustomobject]@{ Key = 'w3'; Name = 'W3'; Url = 'https://auftrag.a.de/' })
+    Assert-Equal 'https://ext.a.de/' $t['services'][0]['installations'][0]['extern_url'] 'ohne Feld: bleibt'
+    $sjx = Join-Path $tmp 'services-extern.json'
+    [System.IO.File]::WriteAllText($sjx, (ConvertTo-ServicesJsonText -Tree $t))
+    if (Test-Path -LiteralPath (Join-Path $Vorlage 'src/Support/ServiceDirectory.php')) {
+        $r = Invoke-Php 'require $argv[1]; $d = new App\Support\ServiceDirectory($argv[2]); $l = $d->load(); $i = $d->installation("auftragsprogramm", "w3"); echo json_encode(["error" => $l["error"] ?? null, "url" => $i["url"] ?? null]);' @((Join-Path $Vorlage 'src/Support/ServiceDirectory.php'), $sjx)
+        Assert ($r.Contains('auftrag.a.de') -and $r.Contains('"error":null')) "ServiceDirectory der Vorlage liest die Datei mit extern_url: $r"
+    }
+    $t = Merge-ServicesJson -Tree $t -Service $svcA -Installation ([pscustomobject]@{ Key = 'w3'; Name = 'W3'; Url = 'https://auftrag.a.de/'; ExternUrl = '' })
+    Assert (-not $t['services'][0]['installations'][0].Contains('extern_url')) 'leer: entfernt'
 }
 Test-Case 'Pruefen (7.12.4): Knopf je Modus, vorhandene Installation vor dem Pruefen frisch lesen' {
     Assert-Equal 'Installieren' (Get-RunVerb -Mode 'install')

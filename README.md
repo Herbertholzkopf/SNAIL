@@ -6,7 +6,7 @@ Ein grafischer Assistent für Windows Server, der Anwendungen auf Basis der **pr
 
 Den Server richtet vorher **[WIPP](../WIPP)** ein (IIS, PHP, PostgreSQL, pgAdmin, optional Python). SNAIL liest dessen Schnittstellendateien unter `C:\ProgramData\WIPP` und funktioniert ohne sie auch auf einem anders eingerichteten Server. Der Vertrag zwischen SNAIL und den Anwendungen steht in der projektvorlage unter `docs/03-installation-betrieb.md`.
 
-Aktueller Stand: **SNAIL 7.12.7**. SNAIL 7 ist nur für die projektvorlage (PostgreSQL, `config.php`); MySQL und `.env` gibt es nicht mehr. Entfernen von Installationen gehört bewusst nicht zum Umfang.
+Aktueller Stand: **SNAIL 7.13**. SNAIL 7 ist nur für die projektvorlage (PostgreSQL, `config.php`); MySQL und `.env` gibt es nicht mehr. Entfernen von Installationen gehört bewusst nicht zum Umfang.
 
 ## Katalog und Server
 
@@ -363,6 +363,18 @@ Ohne Einstellungen beendet IIS einen App-Pool nach 20 min Leerlauf; die erste Se
 | php.ini: `opcache.enable` 1, `memory_consumption` ≥ 256, `max_accelerated_files` ≥ 20000, `validate_timestamps` 1, `revalidate_freq` 60, `realpath_cache_size` ≥ 4096K, `realpath_cache_ttl` ≥ 600, **kein** `opcache.file_cache` | wie links | **setzt WIPP** (ab 1.11.4, Option „OPcache“; realpath und das Auskommentieren von `file_cache` immer); SNAIL liest die Werte mit `php.exe` (`ini_get`) und warnt auf „Prüfen“, `file_cache` gilt bei leerem `ini_get` als nicht gesetzt |
 
 Aufwärm-URL ist `GET /aufwaermen` (Vorlage ab 1.64, `Router::NO_SESSION`, schreibt nichts, übersetzt das ganze Programm in den OPcache; Antwort wertet IIS nicht aus). SNAIL nimmt sie, wenn sie in `config\routes.php` des Programms steht (Schlüssel `'GET /aufwaermen'`; bis 7.12.3 wurde diese Form nicht erkannt und immer `/login` gesetzt), sonst `/login`; beim nächsten Lauf nach einem Update der Vorlage wird umgestellt. Die Werte stehen auch in der Vorlage, `docs/03` „Kaltstart nach Leerlauf“, und `windows-pruefung.ps1` prüft sie. Der Vertrag mit den Programmen (`services.json`, Konsolenausgaben, `config.example.php`) ändert sich nicht.
+
+## Externe Adresse (7.13, Vorlage ab v2.61)
+
+Zweite Adresse je Programm (`ext.<programm>.<domain>`) ohne Cloudflare Access, mit Gerätekopplung (Vorlage `docs/plan-externe-adresse.md`). Den Hostnamen pflegt der Admin im Programm (System → Einstellungen, „Externe Adresse“); SNAIL liest ihn aus `php bin\console info` (`"extern": {"host": "…"}`, additiv – **Vorschlag, Freigabe der Vorlage-Änderung steht aus**). Solange `info` kein `extern` liefert, ändert SNAIL nichts.
+
+| Was | SNAIL |
+|---|---|
+| `services.json` | je **Installation** `"extern_url": "https://<host>/"` (neben `url`/`local_url`) bei jedem Lauf; Host leer → Schlüssel entfernt; ungültiger Host bzw. gleich dem Host von `app.url` → unverändert, ⚠ |
+| IIS | Bindung `http *:<port>:<host>` **nur**, wenn die Website auf dem Port schon an Hostnamen gebunden ist (SNAIL bindet sonst nur an den Port – dann kommt jeder Host an, keine zweite Bindung nötig). Vorhandene Bindungen entfernt SNAIL nie; Fehler beim Ergänzen sind ⚠, nicht fatal |
+| „Prüfen“ | Zeile „Externe Adresse“: Host, extern_url, was mit der IIS-Bindung geschieht, Hinweis auf Cloudflare von Hand |
+| Cloudflare | Tunnel-Hostname, **keine** Access-Anwendung, Rate-Limit: von Hand (Vorlage docs/03, „Externe Adresse“) |
+| `config.php` `extern.host` | noch nicht (erst nach Freigabe) |
 
 ## Ideen (nicht gebaut)
 
