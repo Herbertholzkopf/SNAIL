@@ -1,6 +1,6 @@
 ﻿<#
 ================================================================================
- SNAIL - Simple New-project Automation & Installation Launcher  -  Version 7.12.7
+ SNAIL - Simple New-project Automation & Installation Launcher  -  Version 7.13
 ================================================================================
  Installiert und aktualisiert Anwendungen auf Basis der "projektvorlage"
  (PHP 8.5+, IIS, PostgreSQL 18, config.php) auf einem Windows Server, der vorher
@@ -140,7 +140,7 @@ if (-not $NoRelaunch) {
 # ==============================================================================
 
 $script:AppTitle   = 'SNAIL'
-$script:AppVersion = '7.12.7'
+$script:AppVersion = '7.13'
 $script:FormatVersion = 1        # Format des Katalogs, der services.json und der WIPP-Dateien
 
 $script:JsonPath   = Join-Path $script:SelfDir 'projekte.json'
@@ -1559,6 +1559,11 @@ function Merge-ServicesJson {
     $own['url']  = $Installation.Url
     # local_url (seit A5): nur wenn angegeben (DMS); sonst bleibt ein vorhandener Wert
     if ($Installation.PSObject.Properties['LocalUrl'] -and $Installation.LocalUrl) { $own['local_url'] = [string]$Installation.LocalUrl }
+    # extern_url (7.13, externe Adresse): $null = unbekannt, nicht anfassen; '' = entfernen
+    if ($Installation.PSObject.Properties['ExternUrl'] -and $null -ne $Installation.ExternUrl) {
+        if ([string]$Installation.ExternUrl) { $own['extern_url'] = [string]$Installation.ExternUrl }
+        elseif ($own.Contains('extern_url')) { $own.Remove('extern_url') }
+    }
     # "installations" ans Ende des Dienst-Eintrags, wie im Beispiel der Vorlage
     if ($svc.Contains('installations')) { $svc.Remove('installations') }
     $svc['installations'] = $insts
@@ -1678,8 +1683,10 @@ function Update-ServicesJson {
 
     try {
         $localUrl = if ($Plan.DmsRole -eq 'provider' -and $inst.Port -gt 0) { "http://localhost:$($inst.Port)/" } else { '' }
+        $ext = Get-ExternState -ExternHost $(if ($inst.Instance) { $inst.Instance.ExternHost } else { $null }) -AppUrl $inst.Url
+        if ($ext.Known -and -not $ext.Ok) { $hints.Add($ext.Text) }
         $tree = Merge-ServicesJson -Tree $tree -Service $inst.Service -LogoRel $logoRel `
-            -Installation ([pscustomobject]@{ Key = $inst.Key; Name = $inst.Name; Url = $inst.Url; LocalUrl = $localUrl })
+            -Installation ([pscustomobject]@{ Key = $inst.Key; Name = $inst.Name; Url = $inst.Url; LocalUrl = $localUrl; ExternUrl = $ext.Url })
         # Programm mit Anmeldung ueber das DMS: dessen local_url nachtragen, falls sie fehlt
         if ($Plan.DmsRole -eq 'dms' -and $Plan.Dms -and $Plan.Dms.Port -gt 0) {
             if (Set-ServicesLocalUrl -Tree $tree -ServiceKey $Plan.Dms.ServiceKey -InstKey $Plan.Dms.Key -LocalUrl ("http://localhost:{0}/" -f $Plan.Dms.Port)) {
@@ -2212,6 +2219,64 @@ function Start-ProjectPool {
 }
 
 # Port des ersten http-Bindings ("http/*:21100:,https/*:443:..." -> 21100), sonst 0
+<#
+ Externe Adresse (Vorlage v2.61, docs/plan-externe-adresse.md): Hostname aus info
+ (extern.host) bewerten. Known = info kennt es; Url fuer services.json: $null =
+ nicht anfassen, '' = entfernen, sonst https://<host>/.
+#>
+function Get-ExternState {
+    param($ExternHost, [string]$AppUrl = '')
+    if ($null -eq $ExternHost) { return [pscustomobject]@{ Known = $false; Ok = $true; Host = ''; Url = $null; Text = '' } }
+    $h = ([string]$ExternHost).Trim().ToLowerInvariant()
+    if ($h -eq '') { return [pscustomobject]@{ Known = $true; Ok = $true; Host = ''; Url = ''; Text = 'Externe Adresse: aus (extern.host im Programm leer).' } }
+    $own = ''
+    try { $own = ([Uri]$AppUrl).Host.ToLowerInvariant() } catch { }
+    if ($h -notmatch '^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$') {
+        return [pscustomobject]@{ Known = $true; Ok = $false; Host = $h; Url = $null; Text = "Externe Adresse: '$h' ist kein gueltiger Hostname - services.json und IIS bleiben unveraendert." }
+    }
+    if ($own -and $h -eq $own) {
+        return [pscustomobject]@{ Known = $true; Ok = $false; Host = $h; Url = $null; Text = "Externe Adresse: '$h' ist derselbe Host wie app.url - services.json und IIS bleiben unveraendert." }
+    }
+    return [pscustomobject]@{ Known = $true; Ok = $true; Host = $h; Url = "https://$h/"; Text = "Externe Adresse: $h (services.json extern_url https://$h/)." }
+}
+
+# Zweite IIS-Bindung fuer den externen Host: nur wenn die Website auf diesem Port schon an
+# Hostnamen gebunden ist (sonst nimmt die Bindung ohne Hostnamen jeden Host an).
+# Liefert present | add | notneeded
+function Get-ExternBindingAction {
+    param([string]$Bindings, [int]$Port, [Parameter(Mandatory)][string]$ExternHost)
+    $hostBound = $false
+    foreach ($b in @(([string]$Bindings) -split ',')) {
+        if ($b -notmatch '^https?/[^:]*:(\d+):(.*)$') { continue }
+        if ([int]$Matches[1] -ne $Port) { continue }
+        $bh = $Matches[2].Trim().ToLowerInvariant()
+        if ($bh -eq $ExternHost.ToLowerInvariant()) { return 'present' }
+        if ($bh) { $hostBound = $true }
+    }
+    if ($hostBound) { return 'add' }
+    return 'notneeded'
+}
+
+# Schritt IIS, nicht fatal: Bindung ergaenzen, wenn noetig. Liefert Text (Hinweis) bzw. ''
+function Set-ExternBinding {
+    param([Parameter(Mandatory)]$Plan)
+    $ext = Get-ExternState -ExternHost $(if ($Plan.Inst.Instance) { $Plan.Inst.Instance.ExternHost } else { $null }) -AppUrl $Plan.Inst.Url
+    if (-not $ext.Known -or -not $ext.Ok -or -not $ext.Host) { return '' }
+    $site = @(Get-IisSites | Where-Object { $_.Name -ieq $Plan.Ordner }) | Select-Object -First 1
+    if (-not $site) { return '' }
+    $port = Get-PortFromBindings $site.Bindings
+    switch (Get-ExternBindingAction -Bindings $site.Bindings -Port $port -ExternHost $ext.Host) {
+        'present'   { Write-Log ("Externe Adresse {0}: IIS-Bindung vorhanden." -f $ext.Host) 'Ok' }
+        'notneeded' { Write-Log ("Externe Adresse {0}: keine zweite IIS-Bindung noetig (Bindung ohne Hostnamen auf Port {1})." -f $ext.Host, $port) 'Ok' }
+        'add' {
+            $r = Invoke-AppCmd @('set', 'site', "/site.name:$($Plan.Ordner)", "/+bindings.[protocol='http',bindingInformation='*:${port}:$($ext.Host)']")
+            if ($r.ExitCode -ne 0) { return ("Externe Adresse {0}: IIS-Bindung konnte nicht ergaenzt werden: {1}" -f $ext.Host, $r.Output) }
+            Write-Log ("Externe Adresse {0}: IIS-Bindung http *:{1}:{0} ergaenzt (Website ist an Hostnamen gebunden)." -f $ext.Host, $port) 'Ok'
+        }
+    }
+    return ''
+}
+
 function Get-PortFromBindings {
     param([string]$Bindings)
     if ($Bindings -match 'http/[^:,]*:(\d+):') { return [int]$Matches[1] }
@@ -3959,7 +4024,7 @@ function Get-InstalledInstances {
         $console = Join-Path (Join-Path $d.FullName 'bin') 'console'
         if (-not (Test-Path -LiteralPath (Join-Path $d.FullName 'config.php')) -or -not (Test-Path -LiteralPath $console)) { continue }
         $inst = [pscustomobject]@{
-            Ordner = $d.Name; ProgDir = $d.FullName; ServiceKey = ''; Key = ''; Name = ''; Url = ''; AppName = ''; Version = ''; AuthMode = 'local'; AuthDmsService = ''
+            Ordner = $d.Name; ProgDir = $d.FullName; ServiceKey = ''; Key = ''; Name = ''; Url = ''; AppName = ''; Version = ''; AuthMode = 'local'; AuthDmsService = ''; ExternHost = $null
             Port = 0; Bindings = ''; Paths = $null; Db = $null; UploadsMaxMb = 25; UploadsAudioMaxMb = $null; Service = $null; InServicesJson = $false
             ServicesUrl = ''; Error = ''; Display = $d.Name
         }
@@ -3976,6 +4041,9 @@ function Get-InstalledInstances {
             # Anmeldung (A5): local | provider (DMS) | dms; aeltere Staende ohne auth = local
             if ($j.auth -and $j.auth.mode) { $inst.AuthMode = ([string]$j.auth.mode).ToLowerInvariant() }
             if ($j.auth -and $j.auth.dms_service) { $inst.AuthDmsService = [string]$j.auth.dms_service }
+            # Externe Adresse (Vorlage v2.61; info liefert "extern": {"host": ...} erst nach
+            # Freigabe): $null = info kennt es nicht (SNAIL aendert nichts), '' = aus
+            if ($j.PSObject.Properties['extern'] -and $null -ne $j.extern) { $inst.ExternHost = ([string]$j.extern.host).Trim().ToLowerInvariant() }
             $inst.Version = [string]$j.app.version
             $inst.Paths = [pscustomobject]@{
                 Data = [string]$j.paths.data; Cache = [string]$j.paths.cache; Logs = [string]$j.paths.logs
@@ -4411,6 +4479,21 @@ function Test-Installation {
             $fw = Get-FastCgiWarmCheck -FastCgiText $fcText -PhpExe $php
             if ($fw) { & $add $fw.Level 'Kaltstart' $fw.Text }
         } catch { }
+        if ($inst.Instance) {
+            $ext = Get-ExternState -ExternHost $inst.Instance.ExternHost -AppUrl $inst.Url
+            if ($ext.Known) {
+                $txt = $ext.Text
+                if ($ext.Ok -and $ext.Host) {
+                    $site = @(Get-IisSites | Where-Object { $_.Name -ieq $plan.Ordner }) | Select-Object -First 1
+                    if ($site) {
+                        $txt += ' IIS: ' + $(switch (Get-ExternBindingAction -Bindings $site.Bindings -Port (Get-PortFromBindings $site.Bindings) -ExternHost $ext.Host) {
+                            'present' { 'Bindung vorhanden.' } 'add' { 'Bindung wird ergaenzt (Website ist an Hostnamen gebunden).' } default { 'keine zweite Bindung noetig (Bindung ohne Hostnamen).' } })
+                    }
+                    $txt += ' Tunnel-Hostname, keine Access-Anwendung und Rate-Limit in Cloudflare richtet der Admin von Hand ein (Vorlage docs/03, Externe Adresse).'
+                }
+                & $add $(if ($ext.Ok) { 'Info' } else { 'Warn' }) 'Externe Adresse' $txt
+            }
+        }
         try {
             $pw = Get-AppPoolWarmCheck -Text ((Invoke-AppCmd @('list', 'apppool', $plan.Ordner, '/config:*')).Lines -join "`n") -Want (Get-RecycleTime -Ordner $plan.Ordner)
             if ($pw) { & $add $pw.Level 'Kaltstart' $pw.Text }
@@ -4747,7 +4830,12 @@ function Invoke-Installation {
                         }
                     }
                     'folders'  { New-DataFolders -Plan $Plan }
-                    'iis'      { Set-ProjectSite -Plan $Plan -KeepPoolStopped:$poolStopped }
+                    'iis'      {
+                        Set-ProjectSite -Plan $Plan -KeepPoolStopped:$poolStopped
+                        $eb = ''
+                        try { $eb = Set-ExternBinding -Plan $Plan } catch { $eb = 'Externe Adresse: ' + $_.Exception.Message }
+                        if ($eb) { Write-Log $eb 'Warn'; $rows.Add(@{ Level = 'Warn'; Name = 'Externe Adresse'; Text = $eb }); $state = 'Warn' }
+                    }
                     'pause'    { Suspend-ProjectTasks -Ordner $Plan.Ordner | Out-Null }
                     'warmup' {
                         foreach ($h in @(Set-ProjectWarmup -Plan $Plan)) { Write-Log $h 'Warn'; $rows.Add(@{ Level = 'Warn'; Name = 'Kaltstart'; Text = $h }); $state = 'Warn' }
