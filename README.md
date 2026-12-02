@@ -6,7 +6,7 @@ Ein grafischer Assistent für Windows Server, der Anwendungen auf Basis der **pr
 
 Den Server richtet vorher **[WIPP](../WIPP)** ein (IIS, PHP, PostgreSQL, pgAdmin, optional Python). SNAIL liest dessen Schnittstellendateien unter `C:\ProgramData\WIPP` und funktioniert ohne sie auch auf einem anders eingerichteten Server. Der Vertrag zwischen SNAIL und den Anwendungen steht in der projektvorlage unter `docs/03-installation-betrieb.md`.
 
-Aktueller Stand: **SNAIL 7.13.1**. SNAIL 7 ist nur für die projektvorlage (PostgreSQL, `config.php`); MySQL und `.env` gibt es nicht mehr. Entfernen von Installationen gehört bewusst nicht zum Umfang.
+Aktueller Stand: **SNAIL 7.13.2**. SNAIL 7 ist nur für die projektvorlage (PostgreSQL, `config.php`); MySQL und `.env` gibt es nicht mehr. Entfernen von Installationen gehört bewusst nicht zum Umfang.
 
 ## Katalog und Server
 
@@ -44,7 +44,7 @@ Es gibt keine zusätzliche Zustandsdatei: Wird der Katalog ausgetauscht, erkennt
 | Admin-Login, -Name, -E-Mail | `admin`, `Administrator`, leer | die E-Mail braucht die Cloudflare-SSO-Anmeldung |
 | Datenordner | `D:\AK\<Ordner>`; ohne D: (oder kein Festplattenlaufwerk) `C:\AKDaten\<Ordner>` | darin Data, Cache, Logs, Temp; einzeln änderbar unter „Details“ |
 | Im Netzwerk erreichbar | aus | legt eine Firewallregel an (Vorschau auf der Seite) – ohne Häkchen ist der Port nur auf dem Server erreichbar; das reicht, falls ein Cloudflare Tunnel auf `localhost:<port>` zeigt |
-| Cloudflare Access | leer | `cloudflare.team_domain`, `.aud`, `.guard` – nur falls genutzt |
+| Cloudflare Access | leer | nur falls genutzt: **Team-Name** → `cloudflare.team_domain`, z. B. `firma` (für `firma.cloudflareaccess.com`; die lange Form kürzt SNAIL selbst), **AUD-Tag** → `cloudflare.aud` (*Application Audience Tag* der Access-Anwendung: Cloudflare Zero Trust → Access → Applications → Anwendung → Overview), Haken „Verbindungs-Waechter immer an“ → `.guard` `true` (sonst Standard der Vorlage). Später nachtragen: siehe [Cloudflare Access nachtragen](#cloudflare-access-nachtragen-7132) |
 | E-Mail-Versand | aus | `mail.*`; das Passwort landet nur in der `config.php` |
 
 Ordner/Site/App-Pool, Programmordner, Datenbank und Windows-Aufgabe werden daneben **angezeigt, nicht eingegeben** – sie folgen aus Dienst und Mandanten-Schlüssel.
@@ -363,6 +363,15 @@ Ohne Einstellungen beendet IIS einen App-Pool nach 20 min Leerlauf; die erste Se
 | php.ini: `opcache.enable` 1, `memory_consumption` ≥ 256, `max_accelerated_files` ≥ 20000, `validate_timestamps` 1, `revalidate_freq` 60, `realpath_cache_size` ≥ 4096K, `realpath_cache_ttl` ≥ 600, **kein** `opcache.file_cache` | wie links | **setzt WIPP** (ab 1.11.4, Option „OPcache“; realpath und das Auskommentieren von `file_cache` immer); SNAIL liest die Werte mit `php.exe` (`ini_get`) und warnt auf „Prüfen“, `file_cache` gilt bei leerem `ini_get` als nicht gesetzt |
 
 Aufwärm-URL ist `GET /aufwaermen` (Vorlage ab 1.64, `Router::NO_SESSION`, schreibt nichts, übersetzt das ganze Programm in den OPcache; Antwort wertet IIS nicht aus). SNAIL nimmt sie, wenn sie in `config\routes.php` des Programms steht (Schlüssel `'GET /aufwaermen'`; bis 7.12.3 wurde diese Form nicht erkannt und immer `/login` gesetzt), sonst `/login`; beim nächsten Lauf nach einem Update der Vorlage wird umgestellt. Die Werte stehen auch in der Vorlage, `docs/03` „Kaltstart nach Leerlauf“, und `windows-pruefung.ps1` prüft sie. Der Vertrag mit den Programmen (`services.json`, Konsolenausgaben, `config.example.php`) ändert sich nicht.
+
+## Cloudflare Access nachtragen (7.13.2)
+
+Bei vorhandenen Installationen zeigt „Prüfen“ die Zeile „Cloudflare Access: eingetragen / unvollständig / nicht eingetragen“ und den Knopf **„Cloudflare nachtragen …“** (im Kasten „Programmcode“). Der Dialog fragt:
+
+- **Team-Name** (`cloudflare.team_domain`): z. B. `firma` – der Teil vor `.cloudflareaccess.com` (Cloudflare Zero Trust → Settings → Custom Pages bzw. „Team domain“). `firma.cloudflareaccess.com` oder `https://firma.cloudflareaccess.com/` kürzt SNAIL auf `firma` (die Vorlage hängt `.cloudflareaccess.com` selbst an).
+- **AUD-Tag** (`cloudflare.aud`): *Application Audience (AUD) Tag* der Access-Anwendung – Cloudflare Zero Trust → Access → Applications → Anwendung → Overview.
+
+Eingetragen werden **nur leere** Werte, ein gesetzter Wert bleibt (ändern nur von Hand); beide Felder oder keines. Geschrieben wird wie beim `app.key` (php -l, Vergleich, Sicherung `config.php.vor-snail-*`). Den Verbindungs-Wächter fasst SNAIL dabei nicht an – mit `'auto'` (Vorlage ab v2.65) ist er an, sobald beide Werte gesetzt sind. Danach prüft SNAIL neu.
 
 ## Verbindungs-Wächter `cloudflare.guard` (7.13.1, Vorlage ab v2.65)
 
