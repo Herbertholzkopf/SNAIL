@@ -1,6 +1,6 @@
 ﻿<#
 ================================================================================
- SNAIL - Simple New-project Automation & Installation Launcher  -  Version 7.13
+ SNAIL - Simple New-project Automation & Installation Launcher  -  Version 7.13.1
 ================================================================================
  Installiert und aktualisiert Anwendungen auf Basis der "projektvorlage"
  (PHP 8.5+, IIS, PostgreSQL 18, config.php) auf einem Windows Server, der vorher
@@ -140,7 +140,7 @@ if (-not $NoRelaunch) {
 # ==============================================================================
 
 $script:AppTitle   = 'SNAIL'
-$script:AppVersion = '7.13'
+$script:AppVersion = '7.13.1'
 $script:FormatVersion = 1        # Format des Katalogs, der services.json und der WIPP-Dateien
 
 $script:JsonPath   = Join-Path $script:SelfDir 'projekte.json'
@@ -1006,7 +1006,9 @@ function Get-ConfigValues {
     if ($inst.Cloudflare) {
         $v['cloudflare.team_domain'] = $inst.Cloudflare.TeamDomain
         $v['cloudflare.aud']         = $inst.Cloudflare.Aud
-        $v['cloudflare.guard']       = [bool]$inst.Cloudflare.Guard
+        # Verbindungs-Waechter: Haken = immer an (true); sonst gilt der Standard der Vorlage
+        # (seit Vorlage v2.65 'auto' = an, sobald team_domain und aud gesetzt sind; aeltere: false)
+        if ($inst.Cloudflare.Guard) { $v['cloudflare.guard'] = $true }
     }
     if ($inst.Mail) {
         $v['mail.enabled']    = [bool]$inst.Mail.Enabled
@@ -1250,6 +1252,8 @@ if (!is_array($c) || !is_array($e)) { echo json_encode(['error' => 'kein Array']
 $o = ['keys' => [], 'version' => (is_int($c['CONFIG_VERSION'] ?? null) ? $c['CONFIG_VERSION'] : null), 'example_version' => (is_int($e['CONFIG_VERSION'] ?? null) ? $e['CONFIG_VERSION'] : null), 'missing' => array_values(array_diff(snail_keys($e), snail_keys($c)))];
 foreach ([__SNAIL_KEYS__] as $k) { [$f, $v] = snail_has($c, $k); [$fe] = snail_has($e, $k); if (!$f) { $s = 'missing'; } elseif ($v === null || $v === '') { $s = 'empty'; } elseif ($k !== 'app.key') { $s = 'set'; } else { $t = is_string($v) ? trim($v) : ''; $r = strlen($t) === 44 ? base64_decode($t, true) : false; $s = ($r !== false && strlen($r) === 32) ? 'valid' : 'invalid'; } $o['keys'][$k] = ['state' => $s, 'example' => $fe]; }
 $o['audio_example'] = (is_int($e['uploads']['audio_max_mb'] ?? null) && $e['uploads']['audio_max_mb'] > 0) ? $e['uploads']['audio_max_mb'] : null;
+$cf = is_array($c['cloudflare'] ?? null) ? $c['cloudflare'] : []; $ecf = is_array($e['cloudflare'] ?? null) ? $e['cloudflare'] : [];
+$o['guard'] = ['present' => array_key_exists('guard', $cf), 'value' => $cf['guard'] ?? null, 'example' => $ecf['guard'] ?? null, 'cf_set' => (trim((string) ($cf['team_domain'] ?? '')) !== '' && trim((string) ($cf['aud'] ?? '')) !== '')];
 echo json_encode($o);
 '@).Replace('__SNAIL_KEYS__', ((@($script:ConfigAutoKeys) | ForEach-Object { "'" + $_ + "'" }) -join ', '))
 
@@ -1374,12 +1378,26 @@ function Edit-InstalledConfig {
 }
 
 $script:ConfigV4Keys = @('app.key_previous', 'mail.redirect_to')
+
+# cloudflare.guard beim Aktualisieren: Set (auf 'auto'), Old (bisheriges Literal), Hint
+function Get-GuardUpdate {
+    param($State)
+    $r = [pscustomobject]@{ Set = $false; Old = ''; Hint = '' }
+    if ($null -eq $State -or [string]$State.example -ne 'auto' -or -not $State.present) { return $r }
+    $v = $State.value
+    if ($v -is [bool] -and $v) { $r.Set = $true; $r.Old = 'true'; return $r }
+    if ($v -is [bool] -and -not $v) {
+        if (-not $State.cf_set) { $r.Set = $true; $r.Old = 'false'; return $r }
+        $r.Hint = "cloudflare.guard steht auf false (Verbindungs-Waechter aus), Cloudflare Access ist eingetragen. Falls nicht bewusst abgeschaltet: in der config.php 'guard' => 'auto' setzen (Vorlage ab v2.65: an, sobald team_domain und aud gesetzt sind)."
+    }
+    return $r
+}
 $script:AudioMaxMbDefault = 300
 $script:MemoryMinMbDefault = 256
 
 function Update-InstalledConfigKeys {
     param([Parameter(Mandatory)]$Plan)
-    $res = [pscustomobject]@{ Status = 'none'; Key = ''; Changed = @(); Backup = ''; Text = '' }
+    $res = [pscustomobject]@{ Status = 'none'; Key = ''; Changed = @(); Backup = ''; Text = ''; GuardHint = '' }
     $file = Join-Path $Plan.ProgDir 'config.php'
     $example = Join-Path $Plan.ProgDir 'config.example.php'
     if (-not (Test-ConfigTemplateKey -ExampleFile $example -Key 'app.key')) {
@@ -1410,6 +1428,12 @@ function Update-InstalledConfigKeys {
         $values['auth.allow_lan_http'] = $false
     }
     $allowed = @{}
+    # cloudflare.guard (Vorlage v2.65, Standard 'auto'): true -> 'auto' (gleich, sobald
+    # Access eingetragen ist); false -> 'auto' nur ohne Cloudflare-Eintrag (dort ist es
+    # ohnehin aus) - mit Cloudflare kann false bewusst abgeschaltet sein: nur Hinweis
+    $gp = Get-GuardUpdate -State $st.guard
+    if ($gp.Set) { $values['cloudflare.guard'] = 'auto'; $allowed['cloudflare.guard'] = @($gp.Old) }
+    $res.GuardHint = $gp.Hint
     # CONFIG_VERSION eine Stufe hoeher (3 -> 4, 5 -> 6), nur wenn danach kein
     # Schluessel der Vorlage mehr fehlt
     $rest = @($st.missing | Where-Object { -not $values.Contains([string]$_) })
@@ -4885,6 +4909,7 @@ function Invoke-Installation {
                     'appkey' {
                         $k = Update-InstalledConfigKeys -Plan $Plan
                         $script:Result.AppKey = $k
+                        if ($k.GuardHint) { Write-Log $k.GuardHint 'Warn'; $rows.Add(@{ Level = 'Warn'; Name = 'Verbindungs-Waechter'; Text = $k.GuardHint }); $state = 'Warn' }
                         switch ($k.Status) {
                             'added' {
                                 Write-Log $k.Text 'Ok'
@@ -5372,7 +5397,7 @@ $grpCf.Size = New-Object System.Drawing.Size(($pw - 480), 110)
 $script:PnlInput.Controls.Add($grpCf)
 $script:TxtCfTeam = New-Field $grpCf 12 22 'Team-Domain:' 260 110
 $script:TxtCfAud  = New-Field $grpCf 12 52 'AUD-Tag:' 260 110
-$script:ChkCfGuard = New-Ctl System.Windows.Forms.CheckBox $grpCf 128 80 300 22 'Verbindungs-Wächter (guard)'
+$script:ChkCfGuard = New-Ctl System.Windows.Forms.CheckBox $grpCf 128 80 300 22 'Verbindungs-Waechter immer an (sonst automatisch)'
 
 $grpMail = New-Object System.Windows.Forms.GroupBox
 $grpMail.Text = ' E-Mail-Versand (optional) '

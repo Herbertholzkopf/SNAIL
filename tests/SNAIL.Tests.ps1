@@ -776,6 +776,48 @@ Test-Case 'Update: vorhandener Wert bleibt; Wert aus der Vorlage; Rueckfall Vorl
     Assert ($null -eq (Get-ConfigJson $plan3).uploads.audio_max_mb)
 }
 
+Test-Case 'cloudflare.guard (7.13.1, Vorlage v2.65): Einrichten nimmt den Standard der Vorlage, Update setzt true bzw. unbedenkliches false auf auto' {
+    $ex = [pscustomobject]@{ present = $true; value = $true; example = 'auto'; cf_set = $true }
+    $g = Get-GuardUpdate -State $ex; Assert ($g.Set -and $g.Old -eq 'true') 'true -> auto'
+    $ex.value = $false; $ex.cf_set = $false
+    $g = Get-GuardUpdate -State $ex; Assert ($g.Set -and $g.Old -eq 'false' -and -not $g.Hint) 'false ohne Cloudflare -> auto'
+    $ex.cf_set = $true
+    $g = Get-GuardUpdate -State $ex; Assert (-not $g.Set -and $g.Hint -match "'guard' => 'auto'") 'false mit Cloudflare: nur Hinweis'
+    Assert ($g.Hint -cmatch '^[\x20-\x7E]+$') "nur ASCII: $($g.Hint)"
+    $ex.value = 'auto'; Assert (-not (Get-GuardUpdate -State $ex).Set) 'auto bleibt'
+    $ex.value = $true; $ex.example = $false; Assert (-not (Get-GuardUpdate -State $ex).Set) 'Vorlage vor v2.65: nichts'
+    $ex.example = 'auto'; $ex.present = $false; Assert (-not (Get-GuardUpdate -State $ex).Set) 'Zeile fehlt: gilt als auto, nichts'
+    # echte Dateien: Vorlage mit 'auto'
+    $exAuto = $example -replace "'guard' => (false|true|'auto'),", "'guard' => 'auto',"
+    $exFalse = $example -replace "'guard' => (false|true|'auto'),", "'guard' => false,"
+    Assert ($exAuto -match "'guard' => 'auto',") 'Testvorlage mit auto'
+    # Neuinstallation: Vorlage mit auto, Haken aus -> 'auto' bleibt; Haken an -> true
+    $plan = New-AudioInstall 'guard-neu' $exAuto $exAuto
+    Assert-Equal 'auto' (Get-ConfigJson $plan).cloudflare.guard 'Neuinstallation ohne Haken: Standard der Vorlage'
+    $f = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-ConfigValues' }, $true).Extent.Text
+    Assert ($f.Contains("if (`$inst.Cloudflare.Guard) { `$v['cloudflare.guard'] = `$true }")) 'Haken = immer an (true), sonst nicht schreiben'
+    # Update: false ohne Cloudflare -> auto
+    $plan = New-AudioInstall 'guard-upd' $exFalse $exAuto
+    $before = Get-ConfigJson $plan
+    $r = Update-InstalledConfigKeys -Plan $plan
+    Assert (@($r.Changed) -contains 'cloudflare.guard') ($r.Changed -join ',') 
+    $after = Get-ConfigJson $plan
+    Assert-Equal 'auto' $after.cloudflare.guard
+    foreach ($o in @($before, $after)) { $o.cloudflare.PSObject.Properties.Remove('guard') }
+    Assert-Equal ($before | ConvertTo-Json -Depth 5 -Compress) ($after | ConvertTo-Json -Depth 5 -Compress) 'alle anderen Werte gleich'
+    Assert-Equal 0 @((Update-InstalledConfigKeys -Plan $plan).Changed).Count 'zweiter Lauf'
+    # Update: false MIT Cloudflare -> bleibt, Hinweis
+    $plan = New-AudioInstall 'guard-cf' $exFalse $exAuto
+    $cfg = Join-Path $plan.ProgDir 'config.php'
+    [System.IO.File]::WriteAllText($cfg, ([System.IO.File]::ReadAllText($cfg) -replace "'team_domain' => ''", "'team_domain' => 'firma'" -replace "'aud' => ''", "'aud' => 'abc123'"))
+    $r = Update-InstalledConfigKeys -Plan $plan
+    Assert ($false -eq (Get-ConfigJson $plan).cloudflare.guard) 'false bleibt'
+    Assert ($r.GuardHint -match 'Verbindungs-Waechter aus') $r.GuardHint
+    # Update: true -> auto (auch mit Cloudflare)
+    $plan = New-AudioInstall 'guard-true' ($example -replace "'guard' => (false|true|'auto'),", "'guard' => true,") $exAuto
+    Update-InstalledConfigKeys -Plan $plan | Out-Null
+    Assert-Equal 'auto' (Get-ConfigJson $plan).cloudflare.guard 'true -> auto'
+}
 Test-Case 'Update 6 -> 7: auth.allow_lan_http ergaenzt (false), CONFIG_VERSION 7; vorhandenes true bleibt' {
     $exampleV7 = ($exampleV6 -replace "'CONFIG_VERSION' => 6,", "'CONFIG_VERSION' => 7,") -replace "(?m)^(\s*)'dms_url' => '',", "`$1'dms_url' => '',`n`$1'allow_lan_http' => false,"
     Assert ($exampleV7 -match "'allow_lan_http' => false,") 'Testvorlage 7'
