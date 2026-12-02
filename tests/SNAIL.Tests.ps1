@@ -46,7 +46,7 @@ if ($err.Count -gt 0) { throw "Parserfehler: $($err[0].Message)" }
 foreach ($f in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) {
     . ([scriptblock]::Create($f.Extent.Text))
 }
-foreach ($v in @('$script:KnownNeeds', '$script:OptionalConfigKeys', '$script:PhpConfigHelpers', '$script:ConfigAutoKeys', '$script:PhpConfigState', '$script:PhpConfigVerify', '$script:ConfigV4Keys', '$script:DbIcuLocale', '$script:SecretMask', '$script:TileIcons', '$script:AudioMaxMbDefault', '$script:MemoryMinMbDefault', '$script:FastCgiMinTimeout', '$script:ProgramTokenPattern', '$script:TaskWaitSeconds', '$script:WarmupPath', '$script:WarmupFallback', '$script:FastCgiWant', '$script:OpcacheWant')) {
+foreach ($v in @('$script:KnownNeeds', '$script:OptionalConfigKeys', '$script:PhpConfigHelpers', '$script:ConfigAutoKeys', '$script:PhpConfigState', '$script:PhpConfigVerify', '$script:ConfigV4Keys', '$script:DbIcuLocale', '$script:SecretMask', '$script:TileIcons', '$script:AudioMaxMbDefault', '$script:MemoryMinMbDefault', '$script:FastCgiMinTimeout', '$script:ProgramTokenPattern', '$script:TaskWaitSeconds', '$script:WarmupPath', '$script:CfTeamHelp', '$script:CfAudHelp', '$script:WarmupFallback', '$script:FastCgiWant', '$script:OpcacheWant')) {
     $a = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq $v }, $true)
     . ([scriptblock]::Create($a.Extent.Text))
 }
@@ -1555,6 +1555,47 @@ Test-Case 'Externe Adresse (7.13): Hostname bewerten, extern_url in services.jso
     }
     $t = Merge-ServicesJson -Tree $t -Service $svcA -Installation ([pscustomobject]@{ Key = 'w3'; Name = 'W3'; Url = 'https://auftrag.a.de/'; ExternUrl = '' })
     Assert (-not $t['services'][0]['installations'][0].Contains('extern_url')) 'leer: entfernt'
+}
+Test-Case 'Cloudflare nachtragen (7.13.2): Team-Name kuerzen, Eingaben pruefen, nur leere Werte fuellen, sicher schreiben' {
+    Assert-Equal 'firma' (ConvertTo-CfTeamName 'firma')
+    Assert-Equal 'firma' (ConvertTo-CfTeamName ' Firma.cloudflareaccess.com ')
+    Assert-Equal 'firma' (ConvertTo-CfTeamName 'https://firma.cloudflareaccess.com/')
+    $aud = 'a' * 64
+    Assert-Equal 0 @(Test-CloudflareInput -Team 'firma' -Aud $aud).Count 'ok'
+    Assert-Equal 0 @(Test-CloudflareInput -Team '' -Aud '').Count 'beides leer = nichts'
+    Assert (@(@(Test-CloudflareInput -Team 'firma' -Aud '') -match 'UND').Count -gt 0) 'nur eins'
+    Assert (@(@(Test-CloudflareInput -Team 'fir ma' -Aud $aud) -match 'Team-Name').Count -gt 0) 'Leerzeichen'
+    Assert (@(@(Test-CloudflareInput -Team 'firma' -Aud 'abc def') -match 'AUD').Count -gt 0) 'AUD ungueltig'
+    $f = Get-CloudflareFill -CurTeam '' -CurAud '' -Team 'firma' -Aud $aud
+    Assert-Equal 'cloudflare.team_domain,cloudflare.aud' (@($f.Values.Keys) -join ',')
+    $f = Get-CloudflareFill -CurTeam 'alt' -CurAud '' -Team 'firma' -Aud $aud
+    Assert-Equal 'cloudflare.aud' (@($f.Values.Keys) -join ',') 'gesetzter Team-Name bleibt'
+    Assert ($f.Hints[0] -match 'team_domain ist schon gesetzt') ($f.Hints -join ' | ')
+    Assert-Equal 0 (Get-CloudflareFill -CurTeam 'firma' -CurAud $aud -Team 'firma' -Aud $aud).Values.Count 'gleich: nichts'
+    foreach ($x in @($script:CfTeamHelp, $script:CfAudHelp, (Get-CloudflareStateText -Config $null))) { Assert ($x -cmatch '^[\x20-\x7E]+$') "nur ASCII: $x" }
+    Assert ($script:CfAudHelp -match 'Application Audience' -and $script:CfAudHelp -match 'Access -> Applications') $script:CfAudHelp
+    Assert ($script:CfTeamHelp -match 'firma\.cloudflareaccess\.com') $script:CfTeamHelp
+    # Zeile auf Pruefen
+    Assert ((Get-CloudflareStateText -Config ([pscustomobject]@{ cloudflare = [pscustomobject]@{ team_domain = 'firma'; aud = $aud; guard = 'auto' } })) -match '^eingetragen \(Team firma, AUD gesetzt, Verbindungs-Waechter automatisch\)')
+    Assert ((Get-CloudflareStateText -Config ([pscustomobject]@{ cloudflare = [pscustomobject]@{ team_domain = 'firma'; aud = ''; guard = $false } })) -match '^unvollstaendig \(es fehlt der AUD-Tag\)')
+    Assert ((Get-CloudflareStateText -Config ([pscustomobject]@{ cloudflare = [pscustomobject]@{ team_domain = ''; aud = ''; guard = $false } })) -match '^nicht eingetragen')
+    # echte config.php: leer -> eintragen, Sicherung, Waechter unveraendert, zweiter Lauf nichts
+    $plan = New-AudioInstall 'cf-nach' $example $example
+    $before = Get-ConfigJson $plan
+    $r = Set-InstalledCloudflare -Plan $plan -Team 'firma' -Aud $aud
+    Assert ($r.Ok -and @($r.Changed).Count -eq 2) $r.Text
+    $after = Get-ConfigJson $plan
+    Assert-Equal 'firma' $after.cloudflare.team_domain; Assert-Equal $aud $after.cloudflare.aud
+    Assert-Equal ([string]$before.cloudflare.guard) ([string]$after.cloudflare.guard) 'Waechter unveraendert'
+    foreach ($o in @($before, $after)) { $o.cloudflare.PSObject.Properties.Remove('team_domain'); $o.cloudflare.PSObject.Properties.Remove('aud') }
+    Assert-Equal ($before | ConvertTo-Json -Depth 5 -Compress) ($after | ConvertTo-Json -Depth 5 -Compress) 'alle anderen Werte gleich'
+    Assert ((Get-Backups $plan).Count -ge 1) 'Sicherung'
+    Assert ($r.Text -notmatch [regex]::Escape($aud)) 'AUD nicht in der Meldung'
+    $r2 = Set-InstalledCloudflare -Plan $plan -Team 'anders' -Aud ('b' * 64)
+    Assert ($r2.Ok -and @($r2.Changed).Count -eq 0 -and $r2.Text -match 'schon gesetzt') $r2.Text
+    Assert-Equal 'firma' (Get-ConfigJson $plan).cloudflare.team_domain 'nie ueberschreiben'
+    $src = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Set-InstalledCloudflare' }, $true).Extent.Text
+    Assert ($src -match 'Edit-InstalledConfig' -and $src -notmatch 'cloudflare\.guard') 'sicheres Verfahren, Waechter nicht anfassen'
 }
 Test-Case 'Pruefen (7.12.4): Knopf je Modus, vorhandene Installation vor dem Pruefen frisch lesen' {
     Assert-Equal 'Installieren' (Get-RunVerb -Mode 'install')

@@ -1,6 +1,6 @@
 ﻿<#
 ================================================================================
- SNAIL - Simple New-project Automation & Installation Launcher  -  Version 7.13.1
+ SNAIL - Simple New-project Automation & Installation Launcher  -  Version 7.13.2
 ================================================================================
  Installiert und aktualisiert Anwendungen auf Basis der "projektvorlage"
  (PHP 8.5+, IIS, PostgreSQL 18, config.php) auf einem Windows Server, der vorher
@@ -140,7 +140,7 @@ if (-not $NoRelaunch) {
 # ==============================================================================
 
 $script:AppTitle   = 'SNAIL'
-$script:AppVersion = '7.13.1'
+$script:AppVersion = '7.13.2'
 $script:FormatVersion = 1        # Format des Katalogs, der services.json und der WIPP-Dateien
 
 $script:JsonPath   = Join-Path $script:SelfDir 'projekte.json'
@@ -1394,6 +1394,79 @@ function Get-GuardUpdate {
 }
 $script:AudioMaxMbDefault = 300
 $script:MemoryMinMbDefault = 256
+
+<#
+ Cloudflare Access (7.13.2): cloudflare.team_domain ist der TEAM-NAME (z. B. firma);
+ die Vorlage bildet daraus https://firma.cloudflareaccess.com. Eingaben wie
+ "firma.cloudflareaccess.com" oder "https://firma.cloudflareaccess.com/" kuerzt SNAIL
+ auf den Namen. aud = "Application Audience (AUD) Tag" der Access-Anwendung.
+#>
+$script:CfTeamHelp = 'Team-Name, z. B. firma (fuer firma.cloudflareaccess.com; Cloudflare Zero Trust -> Settings -> Custom Pages bzw. Team domain)'
+$script:CfAudHelp = 'AUD = Application Audience Tag der Access-Anwendung (Cloudflare Zero Trust -> Access -> Applications -> Anwendung -> Overview)'
+
+function ConvertTo-CfTeamName {
+    param([string]$Value)
+    $v = ([string]$Value).Trim().TrimEnd('/').ToLowerInvariant()
+    $v = $v -replace '^https?://', ''
+    $v = $v -replace '\.cloudflareaccess\.com$', ''
+    return $v
+}
+
+# Pruefung der Eingaben; liefert Fehlertexte (leer = ok). Leere Felder sind erlaubt (nichts eintragen).
+function Test-CloudflareInput {
+    param([string]$Team, [string]$Aud)
+    $err = @()
+    if ($Team -and $Team -notmatch '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$') { $err += "Team-Name '$Team' ist ungueltig (nur a-z, 0-9 und -, z. B. firma)." }
+    if ($Aud -and $Aud -notmatch '^[A-Za-z0-9]{16,128}$') { $err += 'AUD-Tag ist ungueltig (nur Buchstaben und Ziffern, ohne Leerzeichen - in Cloudflare unter Access -> Applications -> Anwendung -> Overview kopieren).' }
+    if (($Team -eq '') -ne ($Aud -eq '')) { $err += 'Fuer die Anmeldung ueber Cloudflare Access braucht es Team-Name UND AUD-Tag.' }
+    return @($err)
+}
+
+# Was in die config.php kommt: nur leere Werte fuellen, nie ueberschreiben.
+# Liefert Values (fuer Edit-InstalledConfig) und Hinweise
+function Get-CloudflareFill {
+    param([string]$CurTeam, [string]$CurAud, [string]$Team, [string]$Aud)
+    $values = [ordered]@{}
+    $hints = @()
+    foreach ($x in @(@('cloudflare.team_domain', $CurTeam, $Team), @('cloudflare.aud', $CurAud, $Aud))) {
+        $cur = ([string]$x[1]).Trim(); $new = [string]$x[2]
+        if (-not $new) { continue }
+        if ($cur -eq '') { $values[$x[0]] = $new }
+        elseif ($cur -ne $new) { $hints += "$($x[0]) ist schon gesetzt und bleibt unveraendert (aendern nur von Hand in der config.php)." }
+    }
+    return [pscustomobject]@{ Values = $values; Hints = $hints }
+}
+
+# Schreibt die Cloudflare-Werte in eine vorhandene config.php (Verfahren wie app.key)
+function Set-InstalledCloudflare {
+    param([Parameter(Mandatory)]$Plan, [string]$Team, [string]$Aud)
+    $file = Join-Path $Plan.ProgDir 'config.php'
+    $cfg = Read-InstalledConfig -ProgDir $Plan.ProgDir -PhpExe $Plan.PhpExe
+    if ($null -eq $cfg) { return [pscustomobject]@{ Ok = $false; Text = 'config.php nicht lesbar - nichts geaendert.'; Changed = @() } }
+    $fill = Get-CloudflareFill -CurTeam ([string]$cfg.cloudflare.team_domain) -CurAud ([string]$cfg.cloudflare.aud) -Team $Team -Aud $Aud
+    if ($fill.Values.Count -eq 0) { return [pscustomobject]@{ Ok = $true; Text = (@('Nichts einzutragen.') + $fill.Hints) -join ' '; Changed = @() } }
+    try {
+        $e = Edit-InstalledConfig -Plan $Plan -Orig ([System.IO.File]::ReadAllBytes($file)) -Values $fill.Values
+        $t = ('Cloudflare Access eingetragen: {0} (php -l und Vergleich ohne Befund). Vorheriger Stand: {1}' -f (@($e.Changed) -join ', '), $e.Backup)
+        Write-Log $t 'Ok'
+        return [pscustomobject]@{ Ok = $true; Text = (@($t) + $fill.Hints) -join ' '; Changed = @($e.Changed) }
+    } catch {
+        $t = 'config.php nicht geaendert: ' + $_.Exception.Message
+        Write-Log $t 'Warn'
+        return [pscustomobject]@{ Ok = $false; Text = $t; Changed = @() }
+    }
+}
+
+# Zeile auf "Pruefen" fuer eine vorhandene config.php
+function Get-CloudflareStateText {
+    param($Config)
+    $team = ''; $aud = ''; $guard = $null
+    if ($Config -and $Config.cloudflare) { $team = ([string]$Config.cloudflare.team_domain).Trim(); $aud = ([string]$Config.cloudflare.aud).Trim(); $guard = $Config.cloudflare.guard }
+    $g = if ($guard -is [bool]) { $(if ($guard) { 'an (true)' } else { 'aus (false)' }) } elseif ($null -eq $guard -or [string]$guard -eq 'auto') { 'automatisch' } else { [string]$guard }
+    if ($team -and $aud) { return "eingetragen (Team $team, AUD gesetzt, Verbindungs-Waechter $g)." }
+    if ($team -or $aud) { return "unvollstaendig (es fehlt $(if ($team) { 'der AUD-Tag' } else { 'der Team-Name' })) - Anmeldung ueber Cloudflare Access bleibt aus. Nachtragen ueber 'Cloudflare nachtragen ...'." }
+    return "nicht eingetragen. Nachtragen ueber 'Cloudflare nachtragen ...' (nur wenn das Programm hinter Cloudflare Access steht)."
+}
 
 function Update-InstalledConfigKeys {
     param([Parameter(Mandatory)]$Plan)
@@ -4289,8 +4362,8 @@ function New-InstanceInput {
 
     $cf = $null
     if ($v['CfTeam'] -or $v['CfAud'] -or $v['CfGuard']) {
-        $cf = [pscustomobject]@{ TeamDomain = [string]$v['CfTeam']; Aud = [string]$v['CfAud']; Guard = [bool]$v['CfGuard'] }
-        if (($cf.TeamDomain -eq '') -ne ($cf.Aud -eq '')) { $hints.Add('Cloudflare: Für die SSO-Anmeldung braucht es Team-Domain UND AUD - sonst bleibt sie aus.') }
+        $cf = [pscustomobject]@{ TeamDomain = (ConvertTo-CfTeamName ([string]$v['CfTeam'])); Aud = ([string]$v['CfAud']).Trim(); Guard = [bool]$v['CfGuard'] }
+        foreach ($e in @(Test-CloudflareInput -Team $cf.TeamDomain -Aud $cf.Aud)) { $hints.Add('Cloudflare: ' + $e) }
     }
 
     $mail = $null
@@ -4517,6 +4590,9 @@ function Test-Installation {
                 }
                 & $add $(if ($ext.Ok) { 'Info' } else { 'Warn' }) 'Externe Adresse' $txt
             }
+        }
+        if ($inst.Instance) {
+            try { & $add 'Info' 'Cloudflare Access' (Get-CloudflareStateText -Config (Read-InstalledConfig -ProgDir $plan.ProgDir -PhpExe $php)) } catch { }
         }
         try {
             $pw = Get-AppPoolWarmCheck -Text ((Invoke-AppCmd @('list', 'apppool', $plan.Ordner, '/config:*')).Lines -join "`n") -Want (Get-RecycleTime -Ordner $plan.Ordner)
@@ -5395,9 +5471,13 @@ $grpCf.Text = ' Cloudflare Access (optional, falls genutzt) '
 $grpCf.Location = New-Object System.Drawing.Point(480, 36)
 $grpCf.Size = New-Object System.Drawing.Size(($pw - 480), 110)
 $script:PnlInput.Controls.Add($grpCf)
-$script:TxtCfTeam = New-Field $grpCf 12 22 'Team-Domain:' 260 110
+$script:TxtCfTeam = New-Field $grpCf 12 22 'Team-Name:' 260 110
 $script:TxtCfAud  = New-Field $grpCf 12 52 'AUD-Tag:' 260 110
 $script:ChkCfGuard = New-Ctl System.Windows.Forms.CheckBox $grpCf 128 80 300 22 'Verbindungs-Waechter immer an (sonst automatisch)'
+$tipCf = New-Object System.Windows.Forms.ToolTip
+$tipCf.SetToolTip($script:TxtCfTeam, $script:CfTeamHelp)
+$tipCf.SetToolTip($script:TxtCfAud, $script:CfAudHelp)
+$grpCf.Text = ' Cloudflare Access (optional): Team-Name z. B. firma, AUD aus Access -> Applications '
 
 $grpMail = New-Object System.Windows.Forms.GroupBox
 $grpMail.Text = ' E-Mail-Versand (optional) '
@@ -5610,6 +5690,9 @@ $script:BtnZip     = New-Ctl System.Windows.Forms.Button $grpCode 692 21 40 25 '
 $script:RbExisting = New-Ctl System.Windows.Forms.RadioButton $grpCode 12 50 674 22 'Vorhandenen Programmordner nutzen'
 $script:BtnRecheck = New-Ctl System.Windows.Forms.Button $grpCode ($pw - 170) 20 156 30 'Erneut prüfen'
 $script:BtnRecheck.Anchor = 'Top,Right'
+$script:BtnCfAdd = New-Ctl System.Windows.Forms.Button $grpCode ($pw - 170) 50 156 26 'Cloudflare nachtragen ...'
+$script:BtnCfAdd.Anchor = 'Top,Right'
+$script:BtnCfAdd.Visible = $false
 
 $script:GrpBackup = New-Object System.Windows.Forms.GroupBox
 $script:GrpBackup.Text     = ' Sicherung vor dem Aktualisieren '
@@ -5674,6 +5757,41 @@ function Initialize-CheckInputs {
     }
 }
 
+# Dialog "Cloudflare nachtragen" (7.13.2): nur leere Werte fuellen, danach neu pruefen
+function Show-CloudflareDialog {
+    $plan = $script:Plan
+    if (-not $plan) { return }
+    $cfg = Read-InstalledConfig -ProgDir $plan.ProgDir -PhpExe $plan.PhpExe
+    $d = New-Object System.Windows.Forms.Form
+    $d.Text = 'Cloudflare Access nachtragen'; $d.FormBorderStyle = 'FixedDialog'; $d.MaximizeBox = $false; $d.MinimizeBox = $false
+    $d.StartPosition = 'CenterParent'; $d.ClientSize = New-Object System.Drawing.Size(640, 300); $d.Font = $script:Form.Font
+    New-Label $d 16 12 608 54 ("Nur leere Werte werden in die config.php eingetragen; ein gesetzter Wert bleibt (aendern nur von Hand). Vorher legt SNAIL eine Sicherung an. Der Verbindungs-Waechter bleibt wie er ist ('auto' = an, sobald beide Werte gesetzt sind).") $script:ColGray | Out-Null
+    $tTeam = New-Field $d 16 74 'Team-Name:' 300 120
+    New-Label $d 142 100 480 36 $script:CfTeamHelp $script:ColGray | Out-Null
+    $tAud = New-Field $d 16 142 'AUD-Tag:' 470 120
+    New-Label $d 142 168 480 36 $script:CfAudHelp $script:ColGray | Out-Null
+    if ($cfg -and $cfg.cloudflare) {
+        $tTeam.Text = [string]$cfg.cloudflare.team_domain; $tAud.Text = [string]$cfg.cloudflare.aud
+        if ($tTeam.Text) { $tTeam.ReadOnly = $true }
+        if ($tAud.Text) { $tAud.ReadOnly = $true }
+    }
+    $lErr = New-Label $d 16 210 608 36 '' $script:ColErr
+    $bOk = New-Ctl System.Windows.Forms.Button $d 404 254 110 30 'Eintragen'
+    $bNo = New-Ctl System.Windows.Forms.Button $d 520 254 104 30 'Abbrechen'
+    $bNo.DialogResult = 'Cancel'; $d.CancelButton = $bNo
+    $bOk.Add_Click({
+        $team = ConvertTo-CfTeamName $tTeam.Text; $aud = $tAud.Text.Trim()
+        $err = @(Test-CloudflareInput -Team $team -Aud $aud)
+        if ($err.Count -gt 0) { $lErr.Text = $err -join ' '; return }
+        $r = Set-InstalledCloudflare -Plan $plan -Team $team -Aud $aud
+        if ($r.Ok) { Show-Info $r.Text 'Cloudflare Access' } else { Show-Warn $r.Text 'Cloudflare Access' }
+        $d.DialogResult = 'OK'; $d.Close()
+    })
+    [void]$d.ShowDialog($script:Form)
+    $d.Dispose()
+    if ($d.DialogResult -eq 'OK') { Invoke-CheckPage }
+}
+
 # Vorhandene Installation vor dem Pruefen frisch lesen (info, Binding, services.json) -
 # eine seit "Neu einlesen" geaenderte app.url o. Ae. gilt sonst erst nach dem naechsten Einlesen
 function Update-InstalledTarget {
@@ -5730,6 +5848,7 @@ function Invoke-CheckPage {
     if ($adopt) { $script:ChkAdoptDb.Text = $res.Plan.DbAdoptText }
     $script:GrpAdopt.Visible = $adopt
     if ($res.Plan) { $script:RbExisting.Text = "Vorhandenen Programmordner nutzen: $($res.Plan.ProgDir)" + $(if ($t.Kind -eq 'installed') { ' (= Einrichtung wiederholen; ZIP = Aktualisieren)' } else { '' }) }
+    $script:BtnCfAdd.Visible = [bool]($res.Plan -and $t.Kind -eq 'installed' -and $res.Plan.PhpExe)
     $verb = Get-RunVerb -Mode $(if ($res.Plan) { $res.Plan.Mode } else { '' })
     $script:LblCheckHint.Text = if ($res.Ok -and $adopt) {
         'Datenbank bzw. Rolle gibt es schon (gelb markiert). "Installieren" erst nach dem Häkchen "übernehmen" - die alten Daten bleiben dann erhalten.'
@@ -6278,6 +6397,7 @@ $script:BtnZip.Add_Click({
 $script:TxtZip.Add_TextChanged({ Set-CheckDirty })
 foreach ($c in @($script:RbZip, $script:RbExisting)) { $c.Add_CheckedChanged({ Set-CheckDirty }) }
 $script:BtnRecheck.Add_Click({ Invoke-CheckPage })
+$script:BtnCfAdd.Add_Click({ Show-CloudflareDialog })
 $script:ChkSkipBackup.Add_CheckedChanged({
     $script:ChkBackupOk.Enabled = $script:ChkSkipBackup.Checked
     if (-not $script:ChkSkipBackup.Checked) { $script:ChkBackupOk.Checked = $false }
