@@ -6,7 +6,7 @@ Ein grafischer Assistent für Windows Server, der Anwendungen auf Basis der **pr
 
 Den Server richtet vorher **[WIPP](../WIPP)** ein (IIS, PHP, PostgreSQL, pgAdmin, optional Python). SNAIL liest dessen Schnittstellendateien unter `C:\ProgramData\WIPP` und funktioniert ohne sie auch auf einem anders eingerichteten Server. Der Vertrag zwischen SNAIL und den Anwendungen steht in der projektvorlage unter `docs/03-installation-betrieb.md`.
 
-Aktueller Stand: **SNAIL 7.13**. SNAIL 7 ist nur für die projektvorlage (PostgreSQL, `config.php`); MySQL und `.env` gibt es nicht mehr. Entfernen von Installationen gehört bewusst nicht zum Umfang.
+Aktueller Stand: **SNAIL 7.13.1**. SNAIL 7 ist nur für die projektvorlage (PostgreSQL, `config.php`); MySQL und `.env` gibt es nicht mehr. Entfernen von Installationen gehört bewusst nicht zum Umfang.
 
 ## Katalog und Server
 
@@ -363,6 +363,14 @@ Ohne Einstellungen beendet IIS einen App-Pool nach 20 min Leerlauf; die erste Se
 | php.ini: `opcache.enable` 1, `memory_consumption` ≥ 256, `max_accelerated_files` ≥ 20000, `validate_timestamps` 1, `revalidate_freq` 60, `realpath_cache_size` ≥ 4096K, `realpath_cache_ttl` ≥ 600, **kein** `opcache.file_cache` | wie links | **setzt WIPP** (ab 1.11.4, Option „OPcache“; realpath und das Auskommentieren von `file_cache` immer); SNAIL liest die Werte mit `php.exe` (`ini_get`) und warnt auf „Prüfen“, `file_cache` gilt bei leerem `ini_get` als nicht gesetzt |
 
 Aufwärm-URL ist `GET /aufwaermen` (Vorlage ab 1.64, `Router::NO_SESSION`, schreibt nichts, übersetzt das ganze Programm in den OPcache; Antwort wertet IIS nicht aus). SNAIL nimmt sie, wenn sie in `config\routes.php` des Programms steht (Schlüssel `'GET /aufwaermen'`; bis 7.12.3 wurde diese Form nicht erkannt und immer `/login` gesetzt), sonst `/login`; beim nächsten Lauf nach einem Update der Vorlage wird umgestellt. Die Werte stehen auch in der Vorlage, `docs/03` „Kaltstart nach Leerlauf“, und `windows-pruefung.ps1` prüft sie. Der Vertrag mit den Programmen (`services.json`, Konsolenausgaben, `config.example.php`) ändert sich nicht.
+
+## Verbindungs-Wächter `cloudflare.guard` (7.13.1, Vorlage ab v2.65)
+
+Seit Vorlage v2.65 ist der Standard `'auto'` (an, sobald `team_domain` und `aud` gesetzt sind).
+
+- **Einrichten:** Ohne Haken „Verbindungs-Waechter immer an“ schreibt SNAIL nichts – es gilt der Standard der Vorlage (`'auto'`, bei älteren Vorlagen `false`). Mit Haken `true`.
+- **Aktualisieren/Wiederholen** (nur wenn die neue `config.example.php` `'auto'` vorgibt): `true` → `'auto'`; `false` → `'auto'`, wenn kein Cloudflare eingetragen ist (dann ändert sich nichts am Verhalten). `false` **mit** Cloudflare kann bewusst abgeschaltet sein: SNAIL lässt es und meldet ⚠ „cloudflare.guard steht auf false … 'guard' => 'auto' setzen“. Fehlt die Zeile, gilt `'auto'`, SNAIL ändert nichts. Verfahren wie beim `app.key` (Prüfung, Sicherung).
+- `CONFIG_VERSION` 8 der Vorlage bringt auch den neuen Bereich `extern` (`extern.host`). Den schreibt SNAIL nicht (Absprache) und kann einen fehlenden Bereich auch nicht ergänzen – `CONFIG_VERSION` bleibt dann bei 7; die Anwendung läuft mit dem Standard (leer = Einstellung im Browser).
 
 ## Externe Adresse (7.13, Vorlage ab v2.61)
 
