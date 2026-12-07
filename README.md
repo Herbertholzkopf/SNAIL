@@ -275,6 +275,15 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Build-Projekt-Installe
 
 Neben die EXE gehören `projekte.json`, der Ordner `logos\` und gern die ZIP-Dateien. Ein eigenes Symbol erzeugt `New-Icon.ps1` aus einem PNG.
 
+### Release mit fertiger EXE
+
+Der Workflow `.github/workflows/release.yml` baut bei jedem Tag `v<Version>` (z. B. `v7.14`, passend zu `$script:AppVersion`, sonst bricht er ab) auf `windows-latest` die EXE mit `Build-Projekt-Installer.ps1` und hängt `SNAIL-<Version>.zip` (EXE, `projekte.json`, `logos\`, `LIESMICH.txt`) an das Release; fehlt das Release, legt er es an. Die EXE startet ohne Änderung der Ausführungsrichtlinie.
+
+- Neues Release: auf GitHub „Releases → Draft a new release“, Tag `v7.14` auf `main` neu anlegen, veröffentlichen – oder den Tag pushen. Das ZIP erscheint nach wenigen Minuten.
+- Neu bauen: „Actions → Release → Run workflow“ mit dem Tag; das Asset wird ersetzt.
+- PS2EXE (Markus Scholtes) steht unter der Microsoft Limited Public License 1.1: kostenlos, auch kommerziell, ohne Copyleft für die erzeugte EXE; beschränkt auf Windows, Urheberhinweise bleiben erhalten (`LIESMICH.txt`).
+- Virenscanner melden PS2EXE-Dateien gelegentlich fälschlich; dann die EXE beim Hersteller als Fehlalarm melden oder das Skript direkt starten (oben).
+
 ## Dateien
 
 | Datei | Zweck |
@@ -283,6 +292,7 @@ Neben die EXE gehören `projekte.json`, der Ordner `logos\` und gern die ZIP-Dat
 | `projekte.json` | Katalog: Testdienst `projekt` (die Vorlage selbst), `werner` (das DMS, Beschreibung „DMS“, ZIP `werner-main.zip`) und die Programme aus SNAIL 5, noch ohne ZIP |
 | `logos/` | Logos des Katalogs |
 | `Build-Projekt-Installer.ps1` | erzeugt die verteilbare EXE |
+| `.github/workflows/release.yml` | baut die EXE bei einem Tag `v…` und hängt das ZIP an das Release |
 | `New-Icon.ps1` | wandelt ein PNG in eine `.ico` |
 | `PSScriptAnalyzerSettings.psd1` | Regeln für die statische Prüfung |
 | `tests/SNAIL.Tests.ps1` | Funktionstests (Linux oder Windows, PowerShell 7) |
