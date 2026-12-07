@@ -55,6 +55,32 @@
       "braucht": []
     },
     {
+      "_doku": "ASK Besucher: Besucheranmeldung (app.service besucher, Projektstamm ask-besucher-main). Anmeldung ueber werner, sobald ein DMS des Mandanten da ist - sonst lokal. Ohne anmeldestelle.",
+      "key": "besucher",
+      "name": "ASK Besucher",
+      "icon": "box",
+      "tone": "info",
+      "logo": "",
+      "description": "Besucheranmeldung",
+      "zip": "ask-besucher-main.zip",
+      "uploadsMaxMb": 50,
+      "phpModule": [],
+      "braucht": []
+    },
+    {
+      "_doku": "Lotte: Vertrieb und Lager (app.service lotte, Projektstamm ask-vertrieb-main). Anmeldung ueber werner, sobald ein DMS des Mandanten da ist - sonst lokal. Ohne anmeldestelle.",
+      "key": "lotte",
+      "name": "Lotte",
+      "icon": "box",
+      "tone": "success",
+      "logo": "",
+      "description": "Vertrieb und Lager",
+      "zip": "ask-vertrieb-main.zip",
+      "uploadsMaxMb": 50,
+      "phpModule": [],
+      "braucht": []
+    },
+    {
       "_doku": "Die folgenden Dienste stammen aus der Projektliste von SNAIL 5 (Logos als Dateien unter logos/). Installierbar sind sie, sobald das Programm auf die projektvorlage umgestellt ist und eine ZIP gewaehlt wird.",
       "key": "gertrud",
       "name": "Gertrud",

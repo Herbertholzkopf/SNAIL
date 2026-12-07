@@ -176,6 +176,26 @@ Test-Case 'Katalog: Auftragsprogramm (7.12.3) wie auf SRV-Test eingetragen, ohne
     Assert ($null -eq $raw.anmeldestelle) 'kein anmeldestelle (Anmeldung ueber werner)'
     Assert $script:TileIcons.ContainsKey($a.Icon) 'Symbol zeichenbar'
 }
+Test-Case 'Katalog (7.13.3): ASK Besucher und Lotte - Werte, Projektstamm passt zur ZIP, ohne DMS lokal' {
+    foreach ($e in @(@('besucher', 'ASK Besucher', 'Besucheranmeldung', 'ask-besucher-main.zip', 'info'), @('lotte', 'Lotte', 'Vertrieb und Lager', 'ask-vertrieb-main.zip', 'success'))) {
+        $s = $catalog.Services[$e[0]]
+        Assert ($null -ne $s) "$($e[0]) im Katalog"
+        Assert-Equal $e[1] $s.Name; Assert-Equal $e[2] $s.Description; Assert-Equal $e[4] $s.Tone
+        Assert-Equal 'box' $s.Icon; Assert $script:TileIcons.ContainsKey($s.Icon) 'Kachel zeichenbar'
+        Assert-Equal 50 $s.UploadsMaxMb
+        Assert-Equal $e[3] ([System.IO.Path]::GetFileName($s.Zip))
+        $raw = @($json.dienste | Where-Object { $_.key -eq $e[0] })[0]
+        Assert ($null -eq $raw.anmeldestelle) "$($e[0]) ohne anmeldestelle"
+        $stamm = [System.IO.Path]::GetFileNameWithoutExtension($e[3])
+        Assert-Equal 0 @(Get-ZipServiceWarnings -Service $s -ExampleService $e[0] -Inner $stamm).Count "ZIP $stamm ohne Warnung"
+        # ohne DMS im Mandanten: lokal (auth.mode local, Admin admin), nur Info auf Pruefen
+        $p = Get-DmsPlan -Target ([pscustomobject]@{ Kind = 'new'; Service = $s; Key = 'ask'; Ordner = "$($e[0])-ask"; Instance = $null }) -Instances @() -Catalog $catalog.ServiceList
+        Assert-Equal 'local' $p.Role "$($e[0]) ohne werner: lokal"
+        Assert (@($p.Hints | Where-Object { $_.Level -eq 'Error' -or $_.Level -eq 'Warn' }).Count -eq 0) "$($e[0]): kein Fehler/Warnung ($(($p.Hints | ForEach-Object { $_.Level + ':' + $_.Text }) -join ' | '))"
+        Assert-Equal 'admin' (Get-AdminLogin -Role $p.Role -Login 'admin') 'lokaler admin'
+    }
+    Assert-Equal 0 $catalog.Errors.Count ($catalog.Errors -join ' | ')
+}
 Test-Case 'Vorlage aus dem Skript ("Katalog-Vorlage anlegen") ist gueltig' {
     $t = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$script:JsonTemplate' }, $true)
     $text = $t.Right.Extent.Text -replace "^@'\r?\n", '' -replace "\r?\n'@$", ''
