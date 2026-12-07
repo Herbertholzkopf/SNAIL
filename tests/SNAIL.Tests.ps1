@@ -1597,6 +1597,60 @@ Test-Case 'Cloudflare nachtragen (7.13.2): Team-Name kuerzen, Eingaben pruefen, 
     $src = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Set-InstalledCloudflare' }, $true).Extent.Text
     Assert ($src -match 'Edit-InstalledConfig' -and $src -notmatch 'cloudflare\.guard') 'sicheres Verfahren, Waechter nicht anfassen'
 }
+Test-Case 'Einrichtungsschritte (7.14, Vorlage v2.75): php bin\console einrichtung nach info, nie fatal' {
+    $ok = Get-ProgramSetupResult -ExitCode 0 -Lines @('[INFO] Schritt besucher.tablet-konto: Konto fuer das Empfangs-Tablet anlegen', '[OK] Konto angelegt', '[OK] Einrichtung: 1 erledigt, 0 schon erledigt')
+    Assert ($ok.Ok -and $ok.Summary -eq '1 erledigt, 0 schon erledigt') $ok.Text
+    $none = Get-ProgramSetupResult -ExitCode 0 -Lines @('[INFO] Einrichtung: keine Schritte')
+    Assert ($none.Ok -and $none.Summary -eq 'keine Schritte') $none.Text
+    $f1 = Get-ProgramSetupResult -ExitCode 1 -Lines @('[INFO] Schritt a.b: x', '[FEHLER] Konto konnte nicht angelegt werden', ([string][char]0x5B + 'WARNUNG] Einrichtung: 1 Schritt(e) fehlgeschlagen ' + [char]0x2014 + ' beim naechsten Lauf erneut'))
+    Assert (-not $f1.Ok -and $f1.Text -match 'naechsten Lauf erneut' -and $f1.Summary -match 'fehlgeschlagen') $f1.Text
+    $f2 = Get-ProgramSetupResult -ExitCode 2 -Lines @('[FEHLER] Offene Migrationen - zuerst migrate')
+    Assert (-not $f2.Ok -and $f2.Summary -eq 'nicht ausfuehrbar' -and $f2.Text -match 'Offene Migrationen') $f2.Text
+    $u = Get-ProgramSetupResult -ExitCode 1 -Lines @('Unbekannter Befehl: einrichtung')
+    Assert ($u.Text -match 'kennt php bin\\console einrichtung nicht') $u.Text
+    $t = Get-ProgramSetupResult -ExitCode 1 -Lines @('[FEHLER] pt1_' + ('A' * 40))
+    Assert ($t.Text -notmatch 'pt1_A') 'Token unkenntlich'
+    foreach ($x in @($ok.Text, $f2.Text, $u.Text)) { Assert ($x -cmatch '^[\x20-\x7E]+$') "nur ASCII: $x" }
+    # nachgebildete Konsole
+    $pd = Join-Path $tmp 'setup-prog'; New-Item -ItemType Directory -Path (Join-Path $pd 'bin') -Force | Out-Null
+    $plan = [pscustomobject]@{ ProgDir = $pd; PhpExe = $PhpExe }
+    $con = @'
+<?php
+$c = $argv[1] ?? '';
+if ($c === 'info') { echo json_encode(['app' => ['service' => 'x'], 'einrichtung' => EINR]); exit(0); }
+if ($c === 'einrichtung') { echo "[INFO] Schritt besucher.tablet-konto: Konto\n[INFO] Konto schon vorhanden\n[OK] Einrichtung: 0 erledigt, 1 schon erledigt\n"; exit(ECODE); }
+fwrite(STDERR, "Unbekannter Befehl: $c\n"); exit(1);
+'@
+    [System.IO.File]::WriteAllText((Join-Path $pd 'bin/console'), $con.Replace('EINR', 'true').Replace('ECODE', '0'))
+    $r = Invoke-ProgramSetup -Plan $plan
+    Assert ($r.Ran -and $r.Ok -and $r.Summary -eq '0 erledigt, 1 schon erledigt') $r.Text
+    [System.IO.File]::WriteAllText((Join-Path $pd 'bin/console'), $con.Replace('EINR', 'true').Replace('ECODE', '2'))
+    $r = Invoke-ProgramSetup -Plan $plan
+    Assert ($r.Ran -and -not $r.Ok -and $r.Summary -eq 'nicht ausfuehrbar') $r.Text
+    [System.IO.File]::WriteAllText((Join-Path $pd 'bin/console'), $con.Replace("'einrichtung' => EINR", "'x' => 1").Replace('ECODE', '0'))
+    $r = Invoke-ProgramSetup -Plan $plan
+    Assert (-not $r.Ran -and $r.Ok) 'info ohne einrichtung: nichts aufrufen'
+    [System.IO.File]::WriteAllText((Join-Path $pd 'bin/console'), $con.Replace('EINR', '"ja"').Replace('ECODE', '0'))
+    Assert (-not (Invoke-ProgramSetup -Plan $plan).Ran) 'nur true (bool) zaehlt'
+    # Schritt in jedem Modus, nach migrate/admin/services/dmstoken, vor task und check, nicht fatal
+    $mk = { param($m, $role) [pscustomobject]@{ Mode = $m; SkipBackup = $false; Source = $(if ($m -ne 'repeat') { 'zip' } else { $null }); Kind = $(if ($m -eq 'install') { 'new' } else { 'installed' }); Inst = [pscustomobject]@{ Firewall = $false }; DmsRole = $role } }
+    foreach ($m in @('install', 'repeat', 'update')) {
+        foreach ($role in @('local', 'dms')) {
+            $keys = @(Get-StepPlan -Plan (& $mk $m $role) | ForEach-Object { $_['Key'] })
+            $i = [array]::IndexOf($keys, 'setup')
+            Assert ($i -gt [array]::IndexOf($keys, 'migrate') -and $i -gt [array]::IndexOf($keys, 'services')) "$m/$role nach migrate und services: $($keys -join ',')"
+            if ($role -eq 'dms') { Assert ($i -gt [array]::IndexOf($keys, 'dmstoken')) "$m nach dmstoken" }
+            if ($m -ne 'update') { Assert ($i -gt [array]::IndexOf($keys, 'admin')) "$m nach admin" }
+            $ic = [array]::IndexOf($keys, 'check')
+            Assert ($ic -lt 0 -or $i -lt $ic) "$m vor check"
+        }
+    }
+    $st = @(Get-StepPlan -Plan (& $mk 'update' 'local')) | Where-Object { $_['Key'] -eq 'setup' } | Select-Object -First 1
+    Assert (-not [bool]$st['Fatal']) 'nicht fatal'
+    $res = New-TestResult
+    $res.Setup = $ok
+    Assert (((Get-FinishAccess -Result $res).Lines -join "`n") -match 'Einrichtung: 1 erledigt, 0 schon erledigt') 'Fertig'
+}
 Test-Case 'Pruefen (7.12.4): Knopf je Modus, vorhandene Installation vor dem Pruefen frisch lesen' {
     Assert-Equal 'Installieren' (Get-RunVerb -Mode 'install')
     Assert-Equal 'Wiederholen' (Get-RunVerb -Mode 'repeat')

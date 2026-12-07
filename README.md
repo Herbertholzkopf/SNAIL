@@ -6,7 +6,7 @@ Ein grafischer Assistent für Windows Server, der Anwendungen auf Basis der **pr
 
 Den Server richtet vorher **[WIPP](../WIPP)** ein (IIS, PHP, PostgreSQL, pgAdmin, optional Python). SNAIL liest dessen Schnittstellendateien unter `C:\ProgramData\WIPP` und funktioniert ohne sie auch auf einem anders eingerichteten Server. Der Vertrag zwischen SNAIL und den Anwendungen steht in der projektvorlage unter `docs/03-installation-betrieb.md`.
 
-Aktueller Stand: **SNAIL 7.13.2**. SNAIL 7 ist nur für die projektvorlage (PostgreSQL, `config.php`); MySQL und `.env` gibt es nicht mehr. Entfernen von Installationen gehört bewusst nicht zum Umfang.
+Aktueller Stand: **SNAIL 7.14**. SNAIL 7 ist nur für die projektvorlage (PostgreSQL, `config.php`); MySQL und `.env` gibt es nicht mehr. Entfernen von Installationen gehört bewusst nicht zum Umfang.
 
 ## Katalog und Server
 
@@ -363,6 +363,15 @@ Ohne Einstellungen beendet IIS einen App-Pool nach 20 min Leerlauf; die erste Se
 | php.ini: `opcache.enable` 1, `memory_consumption` ≥ 256, `max_accelerated_files` ≥ 20000, `validate_timestamps` 1, `revalidate_freq` 60, `realpath_cache_size` ≥ 4096K, `realpath_cache_ttl` ≥ 600, **kein** `opcache.file_cache` | wie links | **setzt WIPP** (ab 1.11.4, Option „OPcache“; realpath und das Auskommentieren von `file_cache` immer); SNAIL liest die Werte mit `php.exe` (`ini_get`) und warnt auf „Prüfen“, `file_cache` gilt bei leerem `ini_get` als nicht gesetzt |
 
 Aufwärm-URL ist `GET /aufwaermen` (Vorlage ab 1.64, `Router::NO_SESSION`, schreibt nichts, übersetzt das ganze Programm in den OPcache; Antwort wertet IIS nicht aus). SNAIL nimmt sie, wenn sie in `config\routes.php` des Programms steht (Schlüssel `'GET /aufwaermen'`; bis 7.12.3 wurde diese Form nicht erkannt und immer `/login` gesetzt), sonst `/login`; beim nächsten Lauf nach einem Update der Vorlage wird umgestellt. Die Werte stehen auch in der Vorlage, `docs/03` „Kaltstart nach Leerlauf“, und `windows-pruefung.ps1` prüft sie. Der Vertrag mit den Programmen (`services.json`, Konsolenausgaben, `config.example.php`) ändert sich nicht.
+
+## Einrichtungsschritte des Programms (7.14, Vorlage ab v2.75)
+
+Vertrag in der Vorlage `docs/03`, „Einrichtung mit SNAIL“ → „Einrichtungsschritte des Projekts“. Ein Programm kann einmalige Schritte haben (z. B. ASK Besucher: Konto für das Empfangs-Tablet). Das **Programm** führt sie je Installation genau einmal aus und vermerkt das in seiner Datenbank (wie Migrationen; übersprungene Versionen werden nachgeholt) – SNAIL hält keinen Stand.
+
+- **Wann:** bei **jedem** Lauf (Neuinstallation, Wiederholen, Aktualisieren) als eigener Schritt nach `migrate`, `user:create` bzw. `dms:admins-uebernehmen` und `services.json`, vor der Windows-Aufgabe und `check`.
+- **Ob:** SNAIL liest `php bin\console info` des gerade kopierten Programmstands; nur bei `"einrichtung": true` ruft es `php bin\console einrichtung` auf (ohne Argumente, Zeitlimit 600 s). Ältere Stände: nichts.
+- **Ausgabe:** die Zeilen `[OK]`/`[INFO]`/`[WARNUNG]`/`[FEHLER]` ins Protokoll (Stufe je Präfix); „Fertig“: „Einrichtung: n erledigt, m schon erledigt“.
+- **Fehler sind nie fatal:** Exit 1 (Schritt fehlgeschlagen) bzw. 2 (nicht ausführbar, z. B. offene Migrationen) → ⚠ mit der letzten `[FEHLER]`/`[WARNUNG]`-Zeile; beim nächsten Lauf versucht das Programm es erneut (`php bin\console einrichtung --liste` zeigt den Stand).
 
 ## Cloudflare Access nachtragen (7.13.2)
 
