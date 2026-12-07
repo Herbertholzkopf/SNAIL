@@ -2132,6 +2132,46 @@ if (-not $PgPassword) {
         Assert ($null -eq $p.error) "Vorlage: $($p.error)"
         Assert-Equal 'http://localhost:21100/' $p.services[0].installations[0].url
     }
+    Test-Case 'Einrichtungsschritte gegen die echte Konsole (Vorlage ab v2.75): einmal ausfuehren, Fehler wiederholen, nie fatal' {
+        if (-not (Test-ProgramSetupSupport -Plan $plan)) {
+            $r = Invoke-ProgramSetup -Plan $plan
+            Assert (-not $r.Ran -and $r.Ok) 'Vorlage ohne einrichtung: nichts aufgerufen'
+            return
+        }
+        $r = Invoke-ProgramSetup -Plan $plan
+        Assert ($r.Ran -and $r.Ok -and $r.Summary -eq 'keine Schritte') "Vorlage ohne Projektschritte: $($r.Text)"
+        # Projektschritte wie in ASK Besucher (config/projekt/einrichtungsschritte.php)
+        $flag = Join-Path $tmp 'setup-fehler.flag'
+        [System.IO.File]::WriteAllText($flag, 'x')
+        $pdir = Join-Path $prog 'config/projekt'
+        New-Item -ItemType Directory -Path $pdir -Force | Out-Null
+        $stepsFile = Join-Path $pdir 'einrichtungsschritte.php'
+        $flagPhp = $flag.Replace('\', '\\').Replace("'", "\'")
+        [System.IO.File]::WriteAllText($stepsFile, @"
+<?php
+return [
+    'snailtest.konto' => ['beschreibung' => 'Testkonto anlegen', 'reihenfolge' => 10,
+        'handler' => function (`$c, `$out): bool { `$out->ok('Testkonto angelegt'); return true; }],
+    'snailtest.wackelig' => ['beschreibung' => 'Schritt, der erst beim zweiten Mal klappt', 'reihenfolge' => 20,
+        'handler' => function (`$c, `$out): bool { if (is_file('$flagPhp')) { `$out->fehler('Testfehler'); return false; } `$out->ok('jetzt geklappt'); return true; }],
+];
+"@)
+        try {
+            $r1 = Invoke-ProgramSetup -Plan $plan
+            Assert ($r1.Ran -and -not $r1.Ok -and $r1.ExitCode -eq 1) "erster Lauf: Exit 1 erwartet: $($r1.Text)"
+            Assert ($r1.Text -match 'naechsten Lauf erneut' -and $r1.Summary -match '1 Schritt\(e\) fehlgeschlagen') $r1.Text
+            Remove-Item -LiteralPath $flag -Force
+            $r2 = Invoke-ProgramSetup -Plan $plan
+            Assert ($r2.Ok -and $r2.Summary -eq '1 erledigt, 1 schon erledigt') "zweiter Lauf: $($r2.Text)"
+            $r3 = Invoke-ProgramSetup -Plan $plan
+            Assert ($r3.Ok -and $r3.Summary -eq '0 erledigt, 2 schon erledigt') "dritter Lauf: $($r3.Text)"
+            $n = (Invoke-Psql -Pg $pg -Password $PgPassword -Database $db -Sql "SELECT count(*) FROM setup_steps WHERE key LIKE 'snailtest.%' AND done_at IS NOT NULL;" -NoThrow).Output.Trim()
+            if ($n -match '^\d+$') { Assert-Equal '2' $n 'in setup_steps vermerkt' }
+        } finally {
+            Remove-Item -LiteralPath $stepsFile -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $flag -Force -ErrorAction SilentlyContinue
+        }
+    }
     Test-Case 'php bin/console check: Exit 0, services.json ohne Warnung; Erkennung am Server' {
         $c = Invoke-ConsoleCheck -Plan $plan
         $fehler = @($c.Items | Where-Object Status -eq 'FEHLER' | ForEach-Object { "$($_.Label): $($_.Hint)" })
