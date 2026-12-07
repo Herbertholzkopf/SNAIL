@@ -1,6 +1,6 @@
 ﻿<#
 ================================================================================
- SNAIL - Simple New-project Automation & Installation Launcher  -  Version 7.13.3
+ SNAIL - Simple New-project Automation & Installation Launcher  -  Version 7.14
 ================================================================================
  Installiert und aktualisiert Anwendungen auf Basis der "projektvorlage"
  (PHP 8.5+, IIS, PostgreSQL 18, config.php) auf einem Windows Server, der vorher
@@ -140,7 +140,7 @@ if (-not $NoRelaunch) {
 # ==============================================================================
 
 $script:AppTitle   = 'SNAIL'
-$script:AppVersion = '7.13.3'
+$script:AppVersion = '7.14'
 $script:FormatVersion = 1        # Format des Katalogs, der services.json und der WIPP-Dateien
 
 $script:JsonPath   = Join-Path $script:SelfDir 'projekte.json'
@@ -3866,6 +3866,71 @@ function Invoke-DmsAdminsAdopt {
     return $res
 }
 
+<#
+ Einrichtungsschritte des Programms (7.14, Vorlage v2.75, docs/03 "Einrichtung mit
+ SNAIL", Einrichtungsschritte): kennt das Programm den Befehl (info: "einrichtung":
+ true), ruft SNAIL bei jedem Lauf genau "php bin\console einrichtung" auf - nach
+ migrate und user:create bzw. dms:admins-uebernehmen bzw. services.json, vor check.
+ Das Programm fuehrt seine offenen Schritte je Installation genau einmal aus und
+ vermerkt das selbst; SNAIL haelt keinen Stand. Ausgabe nur [OK]/[INFO]/[WARNUNG]/
+ [FEHLER]; Exit 0 gut, 1 Schritt fehlgeschlagen, 2 nicht ausfuehrbar - nie fatal.
+#>
+function Get-ProgramSetupResult {
+    param([int]$ExitCode, [string[]]$Lines = @())
+    $ls = @($Lines | ForEach-Object { ([string]$_).TrimStart([char]0xFEFF).Trim() } | Where-Object { $_ -ne '' })
+    $summary = @($ls | Where-Object { $_ -match '^\[(OK|INFO|WARNUNG|FEHLER)\]\s+Einrichtung:' }) | Select-Object -Last 1
+    $bad = @($ls | Where-Object { $_ -match '^\[(FEHLER|WARNUNG)\]' }) | Select-Object -Last 1
+    $sum = if ($summary) { ($summary -replace '^\[[A-Z]+\]\s+Einrichtung:\s*', '').Trim() } else { '' }
+    $res = [pscustomobject]@{ Ran = $true; Ok = $false; ExitCode = $ExitCode; Summary = ''; Text = '' }
+    if (@($ls | Where-Object { $_ -match '^Unbekannter Befehl:' }).Count -gt 0) {
+        $res.Summary = 'Befehl einrichtung unbekannt'
+        $res.Text = 'Einrichtungsschritte: das Programm kennt php bin\console einrichtung nicht, meldet es aber in info - Programmstand pruefen.'
+    } elseif ($ExitCode -eq 0) {
+        $res.Ok = $true
+        $res.Summary = if ($sum) { $sum } else { 'ohne Befund' }
+        $res.Text = "Einrichtungsschritte: $($res.Summary)"
+    } elseif ($ExitCode -eq 2) {
+        $res.Summary = 'nicht ausfuehrbar'
+        $res.Text = 'Einrichtungsschritte nicht ausfuehrbar' + $(if ($bad) { ': ' + ($bad -replace '^\[[A-Z]+\]\s+', '') } else { " (Exit-Code 2)" }) + ' - beim naechsten Lauf erneut (php bin\console einrichtung --liste zeigt den Stand).'
+    } else {
+        $res.Summary = if ($sum) { $sum } else { "Exit-Code $ExitCode" }
+        $res.Text = 'Einrichtungsschritte: ' + $(if ($bad) { ($bad -replace '^\[[A-Z]+\]\s+', '') } else { "Exit-Code $ExitCode" }) + ' - fehlgeschlagene Schritte laufen beim naechsten Lauf erneut (php bin\console einrichtung --liste).'
+    }
+    $res.Text = Hide-ProgramToken -Text $res.Text
+    $res.Summary = Hide-ProgramToken -Text $res.Summary
+    return $res
+}
+
+# info des Programms (frisch, nach dem Kopieren des Codes): kennt es "einrichtung"?
+function Test-ProgramSetupSupport {
+    param([Parameter(Mandatory)]$Plan)
+    $console = Join-Path (Join-Path $Plan.ProgDir 'bin') 'console'
+    if (-not (Test-Path -LiteralPath $console)) { return $false }
+    try {
+        $r = Invoke-ExeCapture -FilePath $Plan.PhpExe -ArgumentList (ConvertTo-CmdArgs @($console, 'info')) -WorkingDirectory $Plan.ProgDir -Utf8Output -TimeoutSec 60
+        $pos = $r.Output.IndexOf('{')
+        if ($r.ExitCode -ne 0 -or $pos -lt 0) { return $false }
+        $j = $r.Output.Substring($pos) | ConvertFrom-Json
+        return ($j.PSObject.Properties['einrichtung'] -and $j.einrichtung -is [bool] -and $j.einrichtung)
+    } catch { return $false }
+}
+
+function Invoke-ProgramSetup {
+    param([Parameter(Mandatory)]$Plan)
+    if (-not (Test-ProgramSetupSupport -Plan $Plan)) {
+        Write-Log 'Einrichtungsschritte: das Programm meldet in info keine (aelterer Stand) - nichts zu tun.'
+        return [pscustomobject]@{ Ran = $false; Ok = $true; ExitCode = $null; Summary = ''; Text = '' }
+    }
+    try {
+        $r = Invoke-Console -Plan $Plan -Arguments @('einrichtung') -ExitCodeChecked -TimeoutSec 600
+    } catch {
+        return [pscustomobject]@{ Ran = $true; Ok = $false; ExitCode = $null; Summary = 'nicht ausgefuehrt'; Text = 'Einrichtungsschritte: ' + $_.Exception.Message }
+    }
+    $res = Get-ProgramSetupResult -ExitCode $r.ExitCode -Lines $r.Lines
+    Write-Log $res.Text $(if ($res.Ok) { 'Ok' } else { 'Warn' })
+    return $res
+}
+
 # Token-artige Teile einer Zeile unkenntlich machen (fuer Protokoll und Meldungen)
 function Hide-ProgramToken {
     param([AllowEmptyString()][string]$Text)
@@ -4828,6 +4893,7 @@ function Get-StepPlan {
     if ($Plan.DmsRole -eq 'dms') {
         $s.Add(@{ Key = 'dmstoken'; Title = 'Anmeldung ueber das DMS: Programm-Token'; Fatal = $false })
     }
+    $s.Add(@{ Key = 'setup';    Title = 'Einrichtungsschritte des Programms (php bin\console einrichtung)'; Fatal = $false })
     $s.Add(@{ Key = 'task';     Title = 'Windows-Aufgabe anlegen und anstoßen'; Fatal = $false })
     $s.Add(@{ Key = 'check';    Title = 'php bin\console check'; Fatal = $true })
     $s.Add(@{ Key = 'verify';   Title = 'tools\windows-pruefung.ps1'; Fatal = $false })
@@ -4868,6 +4934,7 @@ function Invoke-Installation {
         DmsToken = [pscustomobject]@{ Status = ''; Value = ''; Generated = $false; Backup = ''; Text = '' }
         DmsAccess = $null
         DmsAdmins = $null
+        Setup = $null
     }
     $rows = New-Object System.Collections.Generic.List[object]
     $steps = Get-StepPlan -Plan $Plan
@@ -5077,6 +5144,14 @@ function Invoke-Installation {
                         foreach ($h in $sr.Hints) { Write-Log $h 'Warn'; $rows.Add(@{ Level = 'Warn'; Name = 'services.json'; Text = $h }) }
                         if (-not $sr.Ok) { throw $sr.Text }
                         if ($sr.Hints.Count -gt 0) { $state = 'Warn' }
+                    }
+                    'setup' {
+                        $su = Invoke-ProgramSetup -Plan $Plan
+                        $script:Result.Setup = $su
+                        if ($su.Ran -and -not $su.Ok) {
+                            $rows.Add(@{ Level = 'Warn'; Name = 'Einrichtungsschritte'; Text = $su.Text })
+                            if ($state -eq 'Done') { $state = 'Warn' }
+                        }
                     }
                     'task' {
                         $tr = Invoke-TaskScript -Plan $Plan
@@ -6074,6 +6149,9 @@ function Get-FinishAccess {
     if ($r.DmsAccess) {
         $da = $r.DmsAccess
         $lines.Add($(if ($da.Ok) { ("Zugriff DMS: Programmzugriff im DMS: {0} Admin(s)" -f (@($da.Given).Count + @($da.Existing).Count)) } else { 'Zugriff DMS: nicht vollstaendig gesetzt - siehe Hinweise unten' }))
+    }
+    if ($r.Setup -and $r.Setup.Ran) {
+        $lines.Add(("Einrichtung: {0}" -f $r.Setup.Summary))
     }
     if ($r.DmsAdmins) {
         $dd = $r.DmsAdmins
