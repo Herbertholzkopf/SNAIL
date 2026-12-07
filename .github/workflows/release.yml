@@ -1,0 +1,71 @@
+# Baut bei einem Tag v<Version> (z. B. v7.14) die EXE mit PS2EXE und haengt
+# SNAIL-<Version>.zip an das GitHub-Release. Von Hand: Actions -> Release -> Run
+# workflow mit einem bestehenden Tag (baut neu und ersetzt das Asset).
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Bestehender Tag, z. B. v7.14'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  exe:
+    runs-on: windows-latest
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      # Windows PowerShell 5.1: PS2EXE kompiliert mit dem csc des .NET Framework.
+      - name: Version pruefen und EXE bauen
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:TAG -notmatch '^v(\d+(?:\.\d+){1,2})$') { throw "Tag '$($env:TAG)' hat nicht die Form v7.14 oder v7.14.1" }
+          $ver = $Matches[1]
+          $app = [regex]::Match((Get-Content -Raw -Encoding UTF8 Projekt-Installer.ps1), "\`$script:AppVersion\s*=\s*'([^']+)'").Groups[1].Value
+          if ($app -ne $ver) { throw "Tag $($env:TAG) passt nicht zu AppVersion '$app' in Projekt-Installer.ps1" }
+          $parts = @($ver.Split('.')); while ($parts.Count -lt 4) { $parts += '0' }
+          Set-PSRepository PSGallery -InstallationPolicy Trusted
+          Install-Module ps2exe -Scope CurrentUser -Force
+          .\Build-Projekt-Installer.ps1 -Version ($parts -join '.')
+          Add-Content -Path $env:GITHUB_ENV -Value "VER=$ver" -Encoding ASCII
+
+      - name: ZIP packen
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:RUNNER_TEMP 'paket'
+          New-Item -ItemType Directory -Path $out | Out-Null
+          Copy-Item Projekt-Installer.exe, projekte.json -Destination $out
+          Copy-Item logos -Destination $out -Recurse
+          $hinweis = @(
+            "SNAIL $env:VER - Projekt-Installer.exe per Doppelklick starten (fragt nach Administratorrechten).",
+            'projekte.json und der Ordner logos muessen neben der EXE liegen.',
+            '',
+            'Die EXE wurde mit PS2EXE von Markus Scholtes erzeugt (https://github.com/MScholtes/PS2EXE),',
+            'Lizenz: Microsoft Limited Public License 1.1.'
+          )
+          Set-Content -Path (Join-Path $out 'LIESMICH.txt') -Value $hinweis -Encoding ASCII
+          Compress-Archive -Path (Join-Path $out '*') -DestinationPath "SNAIL-$env:VER.zip"
+
+      - name: Release anlegen bzw. Asset ersetzen
+        shell: pwsh
+        run: |
+          gh release view $env:TAG *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $env:TAG "SNAIL-$env:VER.zip" --title "SNAIL $env:VER" --notes "SNAIL $env:VER - EXE (PS2EXE) mit projekte.json und logos. Aenderungen: README.md, Abschnitt der Version."
+          } else {
+            gh release upload $env:TAG "SNAIL-$env:VER.zip" --clobber
+          }
+          if ($LASTEXITCODE -ne 0) { exit 1 }
