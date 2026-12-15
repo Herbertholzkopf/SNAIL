@@ -46,7 +46,7 @@ if ($err.Count -gt 0) { throw "Parserfehler: $($err[0].Message)" }
 foreach ($f in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) {
     . ([scriptblock]::Create($f.Extent.Text))
 }
-foreach ($v in @('$script:KnownNeeds', '$script:OptionalConfigKeys', '$script:PhpConfigHelpers', '$script:ConfigAutoKeys', '$script:PhpConfigState', '$script:PhpConfigVerify', '$script:ConfigV4Keys', '$script:DbIcuLocale', '$script:SecretMask', '$script:TileIcons', '$script:AudioMaxMbDefault', '$script:MemoryMinMbDefault', '$script:FastCgiMinTimeout', '$script:ProgramTokenPattern', '$script:TaskWaitSeconds', '$script:WarmupPath', '$script:CfTeamHelp', '$script:CfAudHelp', '$script:WarmupFallback', '$script:FastCgiWant', '$script:OpcacheWant')) {
+foreach ($v in @('$script:KnownNeeds', '$script:OptionalConfigKeys', '$script:PhpConfigHelpers', '$script:ConfigAutoKeys', '$script:PhpConfigState', '$script:PhpConfigVerify', '$script:ConfigV4Keys', '$script:DbIcuLocale', '$script:SecretMask', '$script:TileIcons', '$script:AudioMaxMbDefault', '$script:MemoryMinMbDefault', '$script:FastCgiMinTimeout', '$script:ProgramTokenPattern', '$script:TaskWaitSeconds', '$script:WarmupPath', '$script:CfTeamHelp', '$script:CfAudHelp', '$script:WarmupFallback', '$script:FastCgiWant', '$script:OpcacheWant', '$script:AvListFallback')) {
     $a = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq $v }, $true)
     . ([scriptblock]::Create($a.Extent.Text))
 }
@@ -718,6 +718,190 @@ function New-AudioInstall([string]$Name, [string]$Then = $exampleV5, [string]$No
     Write-ProjectConfig -Plan $plan -DbPassword 'GEHEIM-db-123' -AppKey (New-AppKey) | Out-Null
     [System.IO.File]::WriteAllText((Join-Path $prog 'config.example.php'), $Now)
     return $plan
+}
+# --- 7.15: Virenscanner-Ausnahmen und db.host -------------------------------------
+# Defender und Dienste als Attrappen (Funktionen haben Vorrang vor Cmdlets)
+$script:Mp = $null
+function Set-MpFake([bool]$Installed = $true, [bool]$AvOn = $true, [string]$Mode = 'Normal', [string[]]$Ex = @(), [bool]$Sticky = $true, [string[]]$Running = @(), [bool]$Throw = $false) {
+    $script:Mp = [pscustomobject]@{ Installed = $Installed; AvOn = $AvOn; Mode = $Mode; Ex = [System.Collections.Generic.List[string]]::new([string[]]@($Ex)); Sticky = $Sticky; Running = @($Running); Throw = $Throw; Added = @(); Removed = @() }
+    if ($Installed) {
+        Set-Item function:script:Get-MpComputerStatus {
+            [CmdletBinding()] param()
+            if ($script:Mp.Throw) { throw 'Dienst WinDefend gestoppt' }
+            [pscustomobject]@{ AMRunningMode = $script:Mp.Mode; AntivirusEnabled = $script:Mp.AvOn; RealTimeProtectionEnabled = $script:Mp.AvOn }
+        }
+    } else { Remove-Item -LiteralPath function:Get-MpComputerStatus -ErrorAction SilentlyContinue }
+}
+function Get-MpPreference { [CmdletBinding()] param() [pscustomobject]@{ ExclusionPath = @($script:Mp.Ex) } }
+function Add-MpPreference { [CmdletBinding()] param([string[]]$ExclusionPath) $script:Mp.Added += $ExclusionPath; if ($script:Mp.Sticky) { foreach ($p in $ExclusionPath) { if (-not $script:Mp.Ex.Contains($p)) { $script:Mp.Ex.Add($p) } } } }
+function Remove-MpPreference { [CmdletBinding()] param([string[]]$ExclusionPath) $script:Mp.Removed += $ExclusionPath; foreach ($p in $ExclusionPath) { [void]$script:Mp.Ex.Remove($p) } }
+function Get-Service { [CmdletBinding()] param([string]$Name) if ($script:Mp.Running -contains $Name) { [pscustomobject]@{ Name = $Name; Status = 'Running' } } }
+$avPaths = [pscustomobject]@{ Data = 'D:\AK\projekt\Data'; Cache = 'D:\AK\projekt\Cache'; Logs = 'D:\AK\projekt\Logs'; Temp = 'D:\AK\projekt\Temp' }
+$avList = Get-AvList -ProgDir ''
+
+Test-Case 'Virenscanner: eingebaute Liste = tools/virenscanner.json der Vorlage (format 1, ASCII), Liste aus dem Programmordner hat Vorrang' {
+    Assert ($script:AvListFallback -cmatch '^[\x00-\x7E]+$') 'nur ASCII'
+    Assert-Equal 'programm,paths.temp,paths.cache' ($avList.Folders -join ',')
+    Assert-Equal 'paths.data' ($avList.Never -join ',')
+    Assert (@($avList.Services | Where-Object { $_.dienst -eq 'SentinelAgent' }).Count -eq 1) 'Dienste'
+    $vf = Join-Path $Vorlage 'tools/virenscanner.json'
+    if (Test-Path -LiteralPath $vf) {
+        $a = Get-Content -LiteralPath $vf -Raw | ConvertFrom-Json; $b = $script:AvListFallback | ConvertFrom-Json
+        Assert-Equal ($a.dienste | ConvertTo-Json -Compress) ($b.dienste | ConvertTo-Json -Compress) 'Dienste wie in der Vorlage'
+        Assert-Equal ($a.ausnahmen | ConvertTo-Json -Compress) ($b.ausnahmen | ConvertTo-Json -Compress) 'Ausnahmen wie in der Vorlage'
+    } else { Write-Host '         (Vorlage ohne tools/virenscanner.json - Abgleich entfaellt)' }
+    $pd = Join-Path $tmp 'av/prog'; New-Item -ItemType Directory -Path (Join-Path $pd 'tools') -Force | Out-Null
+    $own = '{"format":1,"ausnahmen":{"ordner":["programm"],"nicht":["paths.data"]},"dienste":[{"dienst":"x","produkt":"X-Scan"}]}'
+    [System.IO.File]::WriteAllText((Join-Path $pd 'tools/virenscanner.json'), $own)
+    $l = Get-AvList -ProgDir $pd
+    Assert ($l.Source -like '*virenscanner.json' -and ($l.Folders -join ',') -eq 'programm') $l.Source
+    [System.IO.File]::WriteAllText((Join-Path $pd 'tools/virenscanner.json'), '{"format":2}')
+    $l = Get-AvList -ProgDir $pd
+    Assert ($l.Source -match 'eingebaute Kopie' -and $l.Folders.Count -eq 3) "Format 2 -> Kopie: $($l.Source)"
+}
+Test-Case 'Virenscanner: Ordner = Programm, Temp, Cache; nie Data und nie ein Ordner, der Data enthaelt' {
+    $t = Get-AvTargets -List $avList -ProgDir 'C:\AK\projekt\' -Paths $avPaths
+    Assert-Equal 'C:\AK\projekt|D:\AK\projekt\Temp|D:\AK\projekt\Cache' (@($t.Targets | ForEach-Object { $_.Path }) -join '|')
+    Assert-Equal 'Programmordner,Temp,Cache' (@($t.Targets | ForEach-Object { $_.Name }) -join ',')
+    $bad = [pscustomobject]@{ Data = 'D:\AK\projekt\Data'; Cache = 'D:\AK\projekt'; Temp = 'd:\ak\projekt\data' }
+    $t = Get-AvTargets -List $avList -ProgDir 'C:\AK\projekt' -Paths $bad
+    Assert-Equal 'C:\AK\projekt' (@($t.Targets | ForEach-Object { $_.Path }) -join '|') 'Temp = Data und Cache = Elternordner von Data fallen weg'
+    Assert-Equal 2 @($t.Skipped).Count ($t.Skipped -join ' | ')
+    $t = Get-AvTargets -List $avList -ProgDir 'C:\AK\projekt' -Paths $null
+    Assert-Equal 'C:\AK\projekt' (@($t.Targets | ForEach-Object { $_.Path }) -join '|') 'ohne Pfade nur der Programmordner'
+    Assert (Test-AvCovered 'D:\AK\projekt\Temp' @('d:\ak\projekt\')) 'Elternordner deckt ab'
+    Assert (-not (Test-AvCovered 'D:\AK\projekt2' @('D:\AK\projekt'))) 'Praefix ohne \ deckt nicht ab'
+    Assert (-not (Test-AvCovered 'D:\AK\projekt' @('D:\'))) 'Laufwerk allein zaehlt nicht'
+}
+Test-Case 'Virenscanner: Erkennung - aktiv, passiv, aus, fehlt, Fehler, andere Dienste' {
+    Set-MpFake; $s = Get-AvStatus -List $avList; Assert ($s.Active -and $s.Defender -eq 'aktiv' -and $null -ne $s.Exclusions) $s.Text
+    Set-MpFake -Mode 'Passive Mode'; Assert-Equal 'passiv' (Get-AvStatus -List $avList).Defender
+    Set-MpFake -Mode 'SxS Passive Mode'; Assert-Equal 'passiv' (Get-AvStatus -List $avList).Defender
+    Set-MpFake -Mode 'EDR Block Mode'; Assert-Equal 'passiv' (Get-AvStatus -List $avList).Defender
+    Set-MpFake -AvOn $false; Assert-Equal 'aus' (Get-AvStatus -List $avList).Defender
+    Set-MpFake -Throw $true; Assert-Equal 'unbekannt' (Get-AvStatus -List $avList).Defender
+    Set-MpFake -Installed $false; $s = Get-AvStatus -List $avList; Assert ($s.Defender -eq 'fehlt' -and -not $s.Active) $s.Text
+    Set-MpFake -Running @('ekrn', 'SAVService', 'Sophos Endpoint Defense Service', 'Sense'); $s = Get-AvStatus -List $avList
+    Assert-Equal 'ESET,Sophos' ($s.Others -join ',') 'je Produkt einmal, Sense (MDE) zaehlt nicht'
+    Set-MpFake -Ex @('N/A: Must be an administrator to view exclusions'); Assert ($null -eq (Get-AvStatus -List $avList).Exclusions) 'verborgen = nicht lesbar'
+}
+Test-Case 'Virenscanner: Defender aktiv - setzt nur Fehlendes, zweiter Lauf nichts, Data nie' {
+    Set-MpFake -Ex @('C:\AK\projekt\')
+    $r = Invoke-AvExclusions -List $avList -ProgDir 'C:\AK\projekt' -Paths $avPaths
+    Assert-Equal 'D:\AK\projekt\Temp|D:\AK\projekt\Cache' ($script:Mp.Added -join '|') 'nur die fehlenden'
+    Assert ($r.Level -eq 'Ok' -and $r.Summary -match '3 Ausnahmen \(2 neu, 1 vorhanden\)') $r.Summary
+    Assert (@($script:Mp.Ex | Where-Object { $_ -match 'Data' }).Count -eq 0) 'Data nie'
+    $script:Mp.Added = @()
+    $r = Invoke-AvExclusions -List $avList -ProgDir 'C:\AK\projekt' -Paths $avPaths
+    Assert-Equal 0 @($script:Mp.Added).Count 'zweiter Lauf: nichts'
+    Assert ($r.Summary -match '\(0 neu, 3 vorhanden\)') $r.Summary
+    # nur pruefen (abgewaehlt bzw. Seite Pruefen)
+    Set-MpFake
+    $r = Invoke-AvExclusions -List $avList -ProgDir 'C:\AK\projekt' -Paths $avPaths -CheckOnly
+    Assert ($script:Mp.Added.Count -eq 0 -and $r.Level -eq 'Warn' -and $r.Missing.Count -eq 3) $r.Summary
+    $r = Invoke-AvExclusions -List $avList -ProgDir 'C:\AK\projekt' -Paths $avPaths -CheckOnly -BeforeRun
+    Assert ($r.Level -eq 'Info' -and $r.Rows[0].Text -match 'traegt der Lauf ein') $r.Rows[0].Text
+}
+Test-Case 'Virenscanner: Gruppenrichtlinie (Eintrag wirkt nicht) und Fehler beim Eintragen -> Warnung mit Pfaden' {
+    Set-MpFake -Sticky $false
+    $r = Invoke-AvExclusions -List $avList -ProgDir 'C:\AK\projekt' -Paths $avPaths
+    Assert ($r.Level -eq 'Warn' -and $r.Missing.Count -eq 3 -and $r.Rows[-1].Text -match 'Gruppenrichtlinie') $r.Rows[-1].Text
+    Assert ($r.Summary -match 'NICHT gesetzt' -and $r.Summary -match 'D:\\AK\\projekt\\Cache') $r.Summary
+    Set-MpFake
+    Set-Item function:script:Add-MpPreference { [CmdletBinding()] param([string[]]$ExclusionPath) throw 'Zugriff verweigert' }
+    try {
+        $r = Invoke-AvExclusions -List $avList -ProgDir 'C:\AK\projekt' -Paths $avPaths
+        Assert ($r.Level -eq 'Warn' -and $r.Rows[-1].Text -match 'Zugriff verweigert') $r.Rows[-1].Text
+    } finally {
+        Set-Item function:script:Add-MpPreference { [CmdletBinding()] param([string[]]$ExclusionPath) $script:Mp.Added += $ExclusionPath; if ($script:Mp.Sticky) { foreach ($p in $ExclusionPath) { if (-not $script:Mp.Ex.Contains($p)) { $script:Mp.Ex.Add($p) } } } }
+    }
+}
+Test-Case 'Virenscanner: anderer Scanner bzw. Defender passiv/aus -> nichts setzen, Warnung mit Produkt und Pfaden' {
+    Set-MpFake -Mode 'Passive Mode' -Running @('SentinelAgent')
+    $r = Invoke-AvExclusions -List $avList -ProgDir 'C:\AK\projekt' -Paths $avPaths
+    Assert-Equal 0 @($script:Mp.Added).Count 'Defender passiv: nichts eintragen'
+    Assert ($r.Level -eq 'Warn' -and $r.Summary -match '^SentinelOne erkannt - dort ausnehmen: C:\\AK\\projekt; D:\\AK\\projekt\\Temp; D:\\AK\\projekt\\Cache$') $r.Summary
+    Assert ($r.Summary -notmatch 'Data') 'Data nicht in der Liste'
+    Set-MpFake -Mode 'Passive Mode'
+    $r = Invoke-AvExclusions -List $avList -ProgDir 'C:\AK\projekt' -Paths $avPaths
+    Assert ($r.Level -eq 'Warn' -and $r.Summary -match 'aktiven Virenscanner') $r.Summary
+    Set-MpFake -Installed $false
+    $r = Invoke-AvExclusions -List $avList -ProgDir 'C:\AK\projekt' -Paths $avPaths
+    Assert ($r.Level -eq 'Info' -and $r.Summary -match '^kein Virenscanner erkannt') $r.Summary
+    # Defender aktiv UND anderer Scanner: beides
+    Set-MpFake -Running @('CSFalconService')
+    $r = Invoke-AvExclusions -List $avList -ProgDir 'C:\AK\projekt' -Paths $avPaths
+    Assert ($script:Mp.Added.Count -eq 3 -and $r.Summary -match 'CrowdStrike Falcon erkannt' -and $r.Summary -match 'Defender - 3 Ausnahmen') $r.Summary
+    foreach ($x in $r.Rows) { Assert ($x.Text -cmatch '^[\x20-\x7E]+$') "nur ASCII: $($x.Text)" }
+}
+Test-Case 'Virenscanner: verwaiste Ausnahmen nur unter C:\AK bzw. dem Datenstamm, deren Ordner fehlt' {
+    $root = Join-Path $tmp 'avroot'; New-Item -ItemType Directory -Path (Join-Path $root 'da') -Force | Out-Null
+    $ex = @((Join-Path $root 'da'), (Join-Path $root 'weg'), (Join-Path $root 'weg\Cache'), $root, '/anderswo/weg', (Join-Path $root '*.tmp'))
+    if (-not $IsWindows) { $ex = $ex | ForEach-Object { $_.Replace('/', '\') } }
+    # unter Linux gibt es keine Laufwerkspfade - Test-Path mit / pruefen
+    $o = @(Get-AvOrphans -Exclusions $ex -Roots @($root.Replace('/', '\')))
+    if ($IsWindows) { Assert-Equal 2 $o.Count ($o -join ' | ') }
+    Assert (@($o | Where-Object { $_ -match 'weg$' }).Count -eq 1 -and @($o | Where-Object { $_ -match '\\da$' }).Count -eq 0 -or -not $IsWindows) ($o -join ' | ')
+    Assert (@($o | Where-Object { $_ -eq $root.Replace('/', '\') -or $_ -like '*anderswo*' -or $_ -like '*`**' }).Count -eq 0) 'Wurzel, fremde Pfade und Platzhalter nie'
+    Set-MpFake -Ex @('C:\AK\alt', 'C:\AK\projekt')
+    $t = Remove-AvOrphans -Paths @('C:\AK\alt')
+    Assert ($t -match 'entfernt' -and ($script:Mp.Ex -join ',') -eq 'C:\AK\projekt') $t
+    Assert-Equal '' (Remove-AvOrphans -Paths @()) 'leer: nichts'
+}
+Test-Case 'Virenscanner: Schritt avexcl nach folders, nie fatal, Titel je Haekchen; Fertig-Zeile; Knopf und Haekchen' {
+    $p = [pscustomobject]@{ Mode = 'install'; Kind = 'new'; Inst = [pscustomobject]@{ Firewall = $false }; DmsRole = 'local'; AvExcl = $true; Source = $null; ProgDir = 'C:\AK\x'; SkipBackup = $false }
+    $keys = @(Get-StepPlan -Plan $p | ForEach-Object { $_.Key })
+    Assert-Equal ([array]::IndexOf($keys, 'folders') + 1) ([array]::IndexOf($keys, 'avexcl')) ($keys -join ',')
+    $st = @(Get-StepPlan -Plan $p | Where-Object { $_.Key -eq 'avexcl' })[0]
+    Assert (-not $st.Fatal -and $st.Title -match 'nicht Data') $st.Title
+    $p.AvExcl = $false
+    Assert ((@(Get-StepPlan -Plan $p | Where-Object { $_.Key -eq 'avexcl' })[0]).Title -match 'nur pruefen') 'abgewaehlt'
+    foreach ($m in @('update', 'repeat')) { $p.Mode = $m; Assert (@(Get-StepPlan -Plan $p | Where-Object { $_.Key -eq 'avexcl' }).Count -eq 1) $m }
+    $src = Get-Content -Raw -LiteralPath $skript
+    Assert ($src -match '"Virenscanner: \{0\}" -f \$r\.Av\.Summary') 'Fertig-Zeile'
+    Assert ($src -match '\$plan\.AvExcl = \[bool\]\$script:ChkAvExcl\.Checked') 'Haekchen -> Plan'
+    Assert ($src -match '\$script:BtnPerf\.Add_Click\(\{ Show-PerfDialog \}\)') 'Knopf'
+    Assert ($src -match "abgewaehlt \(nichts eingetragen\)") 'abgewaehlt im Bericht'
+}
+Test-Case 'db.host: 127.0.0.1 statt localhost nur, wenn PostgreSQL dort antwortet; Hinweis bei vorhandener config.php' {
+    Assert-Equal '127.0.0.1' (Get-ConfigDbHost -PgHost 'localhost' -Ipv4Ok $true)
+    Assert-Equal '127.0.0.1' (Get-ConfigDbHost -PgHost 'LocalHost' -Ipv4Ok $true)
+    Assert-Equal 'localhost' (Get-ConfigDbHost -PgHost 'localhost' -Ipv4Ok $false) 'antwortet nicht: bleibt'
+    Assert-Equal 'db.intern' (Get-ConfigDbHost -PgHost 'db.intern' -Ipv4Ok $true) 'andere Hosts bleiben'
+    Assert ((Get-DbHostHint 'localhost') -match '127\.0\.0\.1 empfohlen') 'Hinweis'
+    Assert-Equal '' (Get-DbHostHint '127.0.0.1')
+    $l = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0); $l.Start(); $port = $l.LocalEndpoint.Port
+    try { Assert (Test-Loopback4 -Port $port) 'offener Port' } finally { $l.Stop() }
+    Assert (-not (Test-Loopback4 -Port $port)) 'geschlossener Port'
+    $src = Get-Content -Raw -LiteralPath $skript
+    Assert ($src -match '\$dbHost = Get-ConfigDbHost -PgHost \$pg\.Host -Ipv4Ok \$tcp') 'Pruefen setzt Pg.Host fuer die neue config.php'
+}
+Test-Case 'db.host: vorhandene config.php von localhost auf 127.0.0.1 (Sicherung, alle anderen Werte gleich), zweiter Lauf nichts' {
+    $plan = New-AudioInstall 'dbhost' $example $example
+    $before = Get-ConfigJson $plan
+    Assert-Equal 'localhost' $before.db.host 'Ausgang'
+    $l = $null
+    try { $l = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, [int]$before.db.port); $l.Start() } catch { $l = $null }   # sonst laeuft PostgreSQL dort
+    try {
+        $r = Set-InstalledDbHost -Plan $plan -Port 5432
+        Assert $r.Ok $r.Text
+        $after = Get-ConfigJson $plan
+        Assert-Equal '127.0.0.1' $after.db.host
+        $before.db.host = '127.0.0.1'
+        Assert-Equal ($before | ConvertTo-Json -Depth 5 -Compress) ($after | ConvertTo-Json -Depth 5 -Compress) 'alle anderen Werte gleich'
+        Assert ((Get-Backups $plan).Count -ge 1) 'Sicherung'
+        $r2 = Set-InstalledDbHost -Plan $plan -Port 5432
+        Assert ($r2.Ok -and $r2.Text -match 'nichts zu aendern') $r2.Text
+    } finally { if ($l) { $l.Stop() } }
+    # PostgreSQL antwortet nicht auf 127.0.0.1 -> unveraendert
+    $plan2 = New-AudioInstall 'dbhost2' $example $example
+    $cf = Join-Path $plan2.ProgDir 'config.php'
+    $probe = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0); $probe.Start(); $free = $probe.LocalEndpoint.Port; $probe.Stop()
+    [System.IO.File]::WriteAllText($cf, ([System.IO.File]::ReadAllText($cf) -replace "('port'\s*=>\s*)$([int]$before.db.port)", "`${1}$free"))
+    $bytes = [System.IO.File]::ReadAllBytes($cf)
+    $r3 = Set-InstalledDbHost -Plan $plan2 -Port $free
+    Assert (-not $r3.Ok -and $r3.Text -match 'antwortet nicht') $r3.Text
+    Assert-Equal ([Convert]::ToBase64String($bytes)) ([Convert]::ToBase64String([System.IO.File]::ReadAllBytes($cf))) 'config.php unveraendert'
 }
 Test-Case 'Get-UploadLimitBytes: ohne Audio wie bisher, mit Audio max * 1 MiB + 10 MiB' {
     Assert-Equal ([long](26 * 1048576)) (Get-UploadLimitBytes -MaxMb 25) 'Rueckfall +1 MB'

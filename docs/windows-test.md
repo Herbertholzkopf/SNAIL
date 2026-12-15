@@ -33,7 +33,7 @@ Verwendete Installationen (Ports = Vorschläge auf einem frischen Server):
 
 | # | Schritt | Erwartet |
 |---|---|---|
-| 1.1 | SNAIL starten | UAC, Fenster „SNAIL 7.14“, Kopf „[ 1 Auswahl ] 2 Angaben 3 Prüfen 4 Installation 5 Fertig“; „Auf diesem Server installiert“ **leer**; Katalog: Projektvorlage, werner (Beschreibung „DMS“), Auftragsprogramm (Beschreibung „Aufträge und Baustellen“), ASK Besucher („Besucheranmeldung“), Lotte („Vertrieb und Lager“), Gertrud, Hildegard, Manfred, Movie-Manager3, Norbert, Olaf, Renate (mit Logos, wo vorhanden). Keine rote Meldung |
+| 1.1 | SNAIL starten | UAC, Fenster „SNAIL 7.15“, Kopf „[ 1 Auswahl ] 2 Angaben 3 Prüfen 4 Installation 5 Fertig“; „Auf diesem Server installiert“ **leer**; Katalog: Projektvorlage, werner (Beschreibung „DMS“), Auftragsprogramm (Beschreibung „Aufträge und Baustellen“), ASK Besucher („Besucheranmeldung“), Lotte („Vertrieb und Lager“), Gertrud, Hildegard, Manfred, Movie-Manager3, Norbert, Olaf, Renate (mit Logos, wo vorhanden). Keine rote Meldung |
 | 1.2 | `icacls C:\ProgramData\SNAIL` | nur Administratoren und SYSTEM `(OI)(CI)(F)`, keine geerbten Einträge |
 | 1.3 | „Projektvorlage“ wählen → „Weiter“ | Seite „Angaben: Projektvorlage neu installieren“; Mandant „(neuer Mandant)“, Schlüssel `standard`, Port **21100** (bzw. erster freier dahinter) mit grünem „frei“, Upload-Grenze 250, Admin `admin`/`Administrator` |
 | 1.4 | Ansehen: Datenordner und Kasten rechts unten | Datenordner `D:\AK\projekt` – **ohne D:** `C:\AKDaten\projekt`; Kasten: „Ordner/Site/Pool: projekt (erste Installation des Dienstes)“, Programm `C:\AK\projekt`, Datenbank `projekt` / Rolle `projekt_user`, Aufgabe `\AK\projekt Aufgabenplanung` |
@@ -165,7 +165,7 @@ Datenbank und Rolle folgen aus dem Ordner (`-` → `_`): Mandant `kol-a` und Man
 | # | Schritt | Erwartet |
 |---|---|---|
 | 10.1 | Je Installation (A, B, C und ggf. abbruch/fehler): `powershell -ExecutionPolicy Bypass -File C:\AK\<Ordner>\tools\windows-pruefung.ps1 -Url http://localhost:<Port>` | jeweils **0 Fehler** (Warnungen notieren) |
-| 10.2 | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\SNAIL\Build-Projekt-Installer.ps1` | `C:\SNAIL\Projekt-Installer.exe`; Eigenschaften → Details: Produkt „SNAIL …“, Version 7.14.0.0 |
+| 10.2 | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\SNAIL\Build-Projekt-Installer.ps1` | `C:\SNAIL\Projekt-Installer.exe`; Eigenschaften → Details: Produkt „SNAIL …“, Version 7.15.0.0 |
 | 10.3 | EXE per Doppelklick, A wiederholen | UAC, Fenster wie 1.1; Lauf ✓, windows-pruefung läuft unter powershell.exe 5.1 |
 
 ## 11 app.key (SNAIL 7.3)
@@ -389,6 +389,20 @@ Erst prüfbar, wenn die Vorlage `extern.host` in `php bin\console info` liefert.
 | 23.2 | ASK Besucher (bzw. Programm mit einem Schritt) neu einrichten | nach user:create (dms: nach dms:admins-uebernehmen) „php bin\console einrichtung“, Zeilen `[INFO] Schritt …`, `[OK] Einrichtung: 1 erledigt, 0 schon erledigt`; „Fertig“: „Einrichtung: 1 erledigt, 0 schon erledigt“; das Tablet-Konto gibt es |
 | 23.3 | „Einrichtung wiederholen“, danach Aktualisieren | jeweils „Einrichtung: 0 erledigt, 1 schon erledigt“ (bzw. „keine …“), kein zweites Konto |
 | 23.4 | Fehler erzwingen (z. B. Datenbankrechte), wiederholen | ⚠ „Einrichtungsschritte: … - fehlgeschlagene Schritte laufen beim naechsten Lauf erneut …“, Lauf endet normal; `php bin\console einrichtung --liste` zeigt „fehlgeschlagen (1×)“ |
+
+## 24 Virenscanner-Ausnahmen und db.host (SNAIL 7.15)
+
+| # | Schritt | Erwartet |
+|---|---|---|
+| 24.1 | Server mit aktivem Defender, Programm neu installieren (Häkchen an) | „Prüfen“: ℹ „Defender aktiv - Ausnahme fehlt noch für: …“; Schritt „Virenscanner: Ausnahmen …“ ✓; „Fertig“: „Virenscanner: Defender - 3 Ausnahmen (3 neu, 0 vorhanden)“; `Get-MpPreference \| Select -Expand ExclusionPath` enthält `C:\AK\<Ordner>`, `…\Temp`, `…\Cache` – **nicht** `…\Data` |
+| 24.2 | dasselbe Programm „Einrichtung wiederholen“ | „Fertig“: „(0 neu, 3 vorhanden)“, keine doppelten Einträge |
+| 24.3 | Häkchen „Virenscanner-Ausnahmen setzen“ aus, Aktualisieren | Schritt „Virenscanner: nur pruefen …“; „Fertig“ beginnt mit „abgewaehlt (nichts eingetragen)“; Ausnahmen unverändert |
+| 24.4 | Ausnahme von Hand entfernen (`Remove-MpPreference -ExclusionPath …\Cache`), „Leistung prüfen …“ | Stand zeigt ⚠ für Cache, „Ausnahmen setzen“ trägt sie ein, „Prüfen“ danach ✓ |
+| 24.5 | Ordner `C:\AK\test` anlegen, als Ausnahme eintragen, Ordner löschen, „Leistung prüfen …“ | „Verwaiste entfernen (1)“, nach Rückfrage entfernt |
+| 24.6 | Defender per Gruppenrichtlinie verwaltet (lokale Ausnahmen werden nicht übernommen), falls verfügbar | ⚠ „Defender-Ausnahmen nicht gesetzt (… Gruppenrichtlinie …)“ mit den Pfaden; Lauf endet normal |
+| 24.7 | VM mit anderem Virenscanner (z. B. Sophos/ESET) bzw. Defender passiv | ⚠ „<Produkt> erkannt - dort Ausnahmen einrichten (nicht den Datenordner): …“; keine Defender-Änderung |
+| 24.8 | Neuinstallation | `config.php`: `'host' => '127.0.0.1'`; Anwendung erreicht die Datenbank |
+| 24.9 | vorhandene Installation mit `'host' => 'localhost'`: „Prüfen“, dann „Leistung prüfen …“ → Häkchen db.host → „Uebernehmen“ → Ja | „Prüfen“ ⚠ „db.host = localhost - 127.0.0.1 empfohlen …“; danach `config.php` mit `127.0.0.1`, Sicherung `config.php.vor-snail-*`, Anwendung läuft |
 
 ## Ergebnis festhalten
 

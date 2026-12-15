@@ -1,6 +1,6 @@
 ﻿<#
 ================================================================================
- SNAIL - Simple New-project Automation & Installation Launcher  -  Version 7.14
+ SNAIL - Simple New-project Automation & Installation Launcher  -  Version 7.15
 ================================================================================
  Installiert und aktualisiert Anwendungen auf Basis der "projektvorlage"
  (PHP 8.5+, IIS, PostgreSQL 18, config.php) auf einem Windows Server, der vorher
@@ -140,7 +140,7 @@ if (-not $NoRelaunch) {
 # ==============================================================================
 
 $script:AppTitle   = 'SNAIL'
-$script:AppVersion = '7.14'
+$script:AppVersion = '7.15'
 $script:FormatVersion = 1        # Format des Katalogs, der services.json und der WIPP-Dateien
 
 $script:JsonPath   = Join-Path $script:SelfDir 'projekte.json'
@@ -4504,7 +4504,7 @@ function Test-Installation {
         ProgDir = (Join-Path $progRoot $inst.Ordner); DataDir = $inst.DataDir; Paths = $inst.Paths; AclDataDirs = @()
         ServicesJson = $sj; Source = $null; PhpExe = $null; Pg = $null; DbName = $inst.DbName; DbUser = $inst.DbUser
         ExistingConfig = $null; Template = $null; TemplateAudioMaxMb = $null; InstalledVersion = ''; SkipBackup = $false; PythonExe = $null; BackupInfo = $null
-        DbResume = $false; DbAdoptNeeded = $false; DbAdoptText = ''; AdoptDb = $false
+        DbResume = $false; DbAdoptNeeded = $false; DbAdoptText = ''; AdoptDb = $false; AvExcl = $true
         DmsRole = 'local'; Dms = $null
     }
     if (-not $isNew) { $plan.ProgDir = $inst.Instance.ProgDir }
@@ -4759,6 +4759,16 @@ function Test-Installation {
     if (-not $isNew -and $inst.Instance.Db -and $inst.Instance.Db.Port -and $inst.Instance.Db.Port -ne $pg.Port) {
         & $add 'Warn' 'PostgreSQL' "config.php nutzt Port $($inst.Instance.Db.Port), WIPP meldet $($pg.Port)."
     }
+    # 7.15: neue config.php mit 127.0.0.1 statt localhost (nur wenn PostgreSQL dort antwortet)
+    $dbHost = Get-ConfigDbHost -PgHost $pg.Host -Ipv4Ok $tcp
+    if ($dbHost -ne $pg.Host) {
+        $pg.Host = $dbHost
+        if ($isNew) { & $add 'Ok' 'DB-Adresse' 'db.host = 127.0.0.1 (statt localhost: Windows versucht bei localhost zuerst IPv6).' }
+    }
+    if (-not $isNew -and $inst.Instance.Db) {
+        $hh = Get-DbHostHint ([string]$inst.Instance.Db.Host)
+        if ($hh) { & $add 'Warn' 'DB-Adresse' $hh }
+    }
     $pgOk = $false
     if ($tcp -and $psql -and (Test-Path -LiteralPath $psql)) {
         if ([string]::IsNullOrEmpty($Password)) {
@@ -4839,8 +4849,364 @@ function Test-Installation {
     if ($inst.Service.Logo.Error) { & $add 'Warn' 'Logo' $inst.Service.Logo.Error }
     elseif ($inst.Service.Logo.Bytes) { & $add 'Ok' 'Logo' ("{0}, {1:N0} KB -> logos/{2}.{0}" -f $inst.Service.Logo.Ext, ($inst.Service.Logo.Bytes.Length / 1KB), $inst.Service.Key) }
 
+    # 7.15: Virenscanner - nur lesen; gesetzt wird im Schritt 'avexcl'
+    try {
+        $avDir = if (Test-Path -LiteralPath $plan.ProgDir) { $plan.ProgDir } else { '' }
+        $av = Invoke-AvExclusions -List (Get-AvList -ProgDir $avDir) -ProgDir $plan.ProgDir -Paths $plan.Paths -CheckOnly -BeforeRun
+        foreach ($r in $av.Rows) { & $add $r.Level 'Virenscanner' $r.Text }
+    } catch {
+        & $add 'Warn' 'Virenscanner' ('Status nicht lesbar: ' + $_.Exception.Message)
+    }
+
     $blocked = (@($items | Where-Object { $_.Level -eq 'Error' }).Count -gt 0)
     return [pscustomobject]@{ Ok = (-not $blocked); Items = $items.ToArray(); Plan = $plan }
+}
+
+# ==============================================================================
+# 14b) Virenscanner-Ausnahmen und Datenbank-Adresse (7.15)
+# ==============================================================================
+
+<#
+ Echtzeitschutz prueft jede Datei beim Lesen - ohne Ausnahme fuer den
+ Programmordner kostet das bei jeder Anfrage Zeit (Rubenbauer: ~130 ms). SNAIL
+ nimmt die Ordner aus tools\virenscanner.json der Vorlage aus (programm,
+ paths.temp, paths.cache), NIE paths.data (Dokumente von aussen bleiben
+ geprueft). Gemeinsame Liste mit WIPP und tools\windows-pruefung.ps1: gelesen
+ aus dem Programmordner der Installation, sonst die eingebaute Kopie unten.
+ Erkennung wie windows-pruefung.ps1 (v3.16): Defender aktiv = AntivirusEnabled
+ und AMRunningMode weder Passive noch EDR; andere Virenscanner = laufender
+ Dienst aus der Liste (root\SecurityCenter2 gibt es auf Server nicht).
+ Ausnahmen setzt SNAIL nur bei aktivem Defender (Add-MpPreference), bei
+ anderen Virenscannern warnt es mit Produkt und Pfadliste.
+#>
+$script:AvListFallback = @'
+{
+  "format": 1,
+  "beschreibung": "Gemeinsame Liste fuer tools/windows-pruefung.ps1, WIPP und SNAIL: Dienste bekannter Virenscanner (ausser Microsoft Defender) und welche Ordner der Anwendung vom Echtzeitschutz ausgenommen werden sollen. Nur ASCII.",
+  "ausnahmen": {
+    "ordner": ["programm", "paths.temp", "paths.cache"],
+    "nicht": ["paths.data"],
+    "hinweis": "Programmordner (PHP-Dateien, Lesen bei jeder Anfrage), Temp und Cache (viele kurze Dateien). Der Datenordner (Dokumente von aussen) bleibt geprueft."
+  },
+  "dienste": [
+    { "dienst": "SentinelAgent", "produkt": "SentinelOne" },
+    { "dienst": "CSFalconService", "produkt": "CrowdStrike Falcon" },
+    { "dienst": "ekrn", "produkt": "ESET" },
+    { "dienst": "AVP", "produkt": "Kaspersky" },
+    { "dienst": "klnagent", "produkt": "Kaspersky Security Center Agent" },
+    { "dienst": "SAVService", "produkt": "Sophos" },
+    { "dienst": "Sophos Endpoint Defense Service", "produkt": "Sophos" },
+    { "dienst": "SepMasterService", "produkt": "Symantec Endpoint Protection" },
+    { "dienst": "mfemms", "produkt": "Trellix / McAfee" },
+    { "dienst": "masvc", "produkt": "Trellix / McAfee Agent" },
+    { "dienst": "TmCCSF", "produkt": "Trend Micro" },
+    { "dienst": "ds_agent", "produkt": "Trend Micro Deep Security" },
+    { "dienst": "WRSVC", "produkt": "Webroot" },
+    { "dienst": "bdservicehost", "produkt": "Bitdefender" },
+    { "dienst": "EPSecurityService", "produkt": "Bitdefender GravityZone" },
+    { "dienst": "CylanceSvc", "produkt": "Cylance" },
+    { "dienst": "CbDefense", "produkt": "VMware Carbon Black" },
+    { "dienst": "cyserver", "produkt": "Palo Alto Cortex XDR" },
+    { "dienst": "fshoster", "produkt": "WithSecure / F-Secure" },
+    { "dienst": "AVKService", "produkt": "G DATA" },
+    { "dienst": "AvastSvc", "produkt": "Avast" },
+    { "dienst": "AVGSvc", "produkt": "AVG" },
+    { "dienst": "MBAMService", "produkt": "Malwarebytes" },
+    { "dienst": "PSUAService", "produkt": "Panda / WatchGuard" },
+    { "dienst": "HitmanPro.Alert", "produkt": "Sophos HitmanPro" }
+  ]
+}
+'@
+
+function Get-AvList {
+    param([string]$ProgDir)
+    $j = $null
+    $src = 'eingebaute Kopie (SNAIL)'
+    if ($ProgDir) {
+        $f = Join-Path (Join-Path $ProgDir 'tools') 'virenscanner.json'
+        if (Test-Path -LiteralPath $f) {
+            try { $j = [System.IO.File]::ReadAllText($f, [System.Text.Encoding]::UTF8) | ConvertFrom-Json } catch { $j = $null }
+            if ($j -and [string]$j.format -eq '1' -and $j.ausnahmen -and $j.dienste) { $src = $f }
+            else { $j = $null; $src = "eingebaute Kopie (SNAIL; $f nicht lesbar oder unbekanntes Format)" }
+        }
+    }
+    if (-not $j) { $j = $script:AvListFallback | ConvertFrom-Json }
+    return [pscustomobject]@{
+        Source   = $src
+        Folders  = @($j.ausnahmen.ordner | ForEach-Object { [string]$_ })
+        Never    = @($j.ausnahmen.nicht | ForEach-Object { [string]$_ })
+        Services = @($j.dienste)
+    }
+}
+
+# Pfad fuer den Vergleich: ohne Backslash am Ende ('' bei leer oder Laufwerk allein)
+function ConvertTo-AvPath {
+    param([string]$Path)
+    $p = ([string]$Path).Trim().TrimEnd('\')
+    if ($p -match '^[A-Za-z]:$') { return '' }
+    return $p
+}
+
+# Eintrag der Liste -> Pfad dieser Installation ('programm', 'paths.<x>')
+function Resolve-AvFolder {
+    param([string]$Name, [string]$ProgDir, $Paths)
+    if ($Name -eq 'programm') { return $ProgDir }
+    if ($Name -match '^paths\.([a-z_]+)$' -and $Paths) { return [string]$Paths.($Matches[1]) }
+    return ''
+}
+
+function Get-AvFolderLabel {
+    param([string]$Name)
+    switch ($Name) {
+        'programm'    { return 'Programmordner' }
+        'paths.temp'  { return 'Temp' }
+        'paths.cache' { return 'Cache' }
+        'paths.data'  { return 'Data' }
+        default       { return $Name }
+    }
+}
+
+<#
+ Auszunehmende Ordner einer Installation: Name, Path. Nie ein Ordner aus
+ "nicht" (paths.data) und nie einer, der ihn enthaelt (sonst waere Data mit
+ ausgenommen) - das meldet Skipped.
+#>
+function Get-AvTargets {
+    param([Parameter(Mandatory)]$List, [string]$ProgDir, $Paths)
+    $never = @(foreach ($n in $List.Never) { $p = ConvertTo-AvPath (Resolve-AvFolder -Name $n -ProgDir $ProgDir -Paths $Paths); if ($p) { $p } })
+    $out = New-Object System.Collections.Generic.List[object]
+    $skipped = New-Object System.Collections.Generic.List[string]
+    foreach ($n in $List.Folders) {
+        $p = ConvertTo-AvPath (Resolve-AvFolder -Name $n -ProgDir $ProgDir -Paths $Paths)
+        if (-not $p) { continue }
+        $hit = @($never | Where-Object { $_ -ieq $p -or $_.StartsWith($p + '\', [StringComparison]::OrdinalIgnoreCase) })
+        if ($hit.Count -gt 0) { $skipped.Add("$(Get-AvFolderLabel $n) ($p) enthaelt den Datenordner - nicht ausgenommen."); continue }
+        if (@($out | Where-Object { $_.Path -ieq $p }).Count -gt 0) { continue }
+        $out.Add([pscustomobject]@{ Name = (Get-AvFolderLabel $n); Path = $p })
+    }
+    return [pscustomobject]@{ Targets = $out.ToArray(); Skipped = $skipped.ToArray() }
+}
+
+<#
+ Zustand des Rechners. Defender: aktiv | passiv | aus | fehlt (kein
+ Get-MpComputerStatus, Feature entfernt) | unbekannt (Abfrage scheitert).
+ Exclusions: Liste der Ausnahmepfade, $null = nicht lesbar (Rechte, oder per
+ Richtlinie verborgen: "N/A: Must be an administrator ...").
+#>
+function Get-AvStatus {
+    param([Parameter(Mandatory)]$List)
+    $r = [pscustomobject]@{ Defender = 'fehlt'; Active = $false; Text = 'Microsoft Defender nicht installiert'; Others = @(); Exclusions = $null }
+    if (Get-Command Get-MpComputerStatus -ErrorAction SilentlyContinue) {
+        try {
+            $s = Get-MpComputerStatus -ErrorAction Stop
+            $mode = [string]$s.AMRunningMode
+            $r.Active = [bool]$s.AntivirusEnabled -and $mode -notmatch 'Passive' -and $mode -notmatch 'EDR'
+            $r.Defender = if ($r.Active) { 'aktiv' } elseif ($mode -match 'Passive|EDR') { 'passiv' } else { 'aus' }
+            $r.Text = 'Microsoft Defender: Modus ' + $(if ($mode) { $mode } else { '?' }) + ', Virenschutz ' + $(if ($s.AntivirusEnabled) { 'an' } else { 'aus' }) + ', Echtzeitschutz ' + $(if ($s.RealTimeProtectionEnabled) { 'an' } else { 'aus' })
+        } catch {
+            $r.Defender = 'unbekannt'
+            $r.Text = 'Microsoft Defender: Status nicht lesbar (' + $_.Exception.Message + ')'
+        }
+    }
+    if ($r.Active) {
+        try {
+            $mp = Get-MpPreference -ErrorAction Stop
+            $ex = @($mp.ExclusionPath | Where-Object { $_ } | ForEach-Object { [string]$_ })
+            if (@($ex | Where-Object { $_ -like 'N/A*' }).Count -eq 0) { $r.Exclusions = $ex }
+        } catch { $r.Exclusions = $null }
+    }
+    $others = @()
+    foreach ($d in $List.Services) {
+        $svc = $null
+        try { $svc = Get-Service -Name ([string]$d.dienst) -ErrorAction SilentlyContinue } catch { $svc = $null }
+        if ($svc -and [string]$svc.Status -eq 'Running') { $others += [string]$d.produkt }
+    }
+    $r.Others = @($others | Select-Object -Unique)
+    return $r
+}
+
+# Gleicher Ordner oder ein Elternordner steht in den Ausnahmen
+function Test-AvCovered {
+    param([string]$Path, [string[]]$Exclusions)
+    $p = ConvertTo-AvPath $Path
+    foreach ($e in @($Exclusions)) {
+        $a = ConvertTo-AvPath $e
+        if (-not $a) { continue }
+        if ($p -ieq $a -or $p.StartsWith($a + '\', [StringComparison]::OrdinalIgnoreCase)) { return $true }
+    }
+    return $false
+}
+
+<#
+ Ausnahmen pruefen und (ohne -CheckOnly) setzen - idempotent: nur Fehlendes,
+ danach frisch lesen. Liefert Level (Ok/Warn/Info), Summary (eine Zeile fuer
+ "Fertig"), Rows (Level/Name/Text) und Added/Present/Missing (Pfade).
+#>
+function Invoke-AvExclusions {
+    param([Parameter(Mandatory)]$List, [string]$ProgDir, $Paths, [switch]$CheckOnly, [switch]$BeforeRun, $Status = $null)
+    $res = [pscustomobject]@{ Level = 'Ok'; Summary = ''; Rows = @(); Added = @(); Present = @(); Missing = @(); Status = $null; Targets = @() }
+    $rows = New-Object System.Collections.Generic.List[object]
+    $add = { param($l, $t) $rows.Add([pscustomobject]@{ Level = $l; Name = 'Virenscanner'; Text = $t }) }
+    $tg = Get-AvTargets -List $List -ProgDir $ProgDir -Paths $Paths
+    $res.Targets = @($tg.Targets)
+    foreach ($s in $tg.Skipped) { & $add 'Warn' $s }
+    $pathText = (@($tg.Targets | ForEach-Object { $_.Path }) -join '; ')
+    $st = if ($Status) { $Status } else { Get-AvStatus -List $List }
+    $res.Status = $st
+    $parts = @()
+
+    foreach ($p in $st.Others) {
+        & $add 'Warn' ("$p erkannt - dort Ausnahmen einrichten (nicht den Datenordner): $pathText")
+        $parts += "$p erkannt - dort ausnehmen: $pathText"
+    }
+
+    if ($st.Active) {
+        $ex = $st.Exclusions
+        $readable = ($null -ne $ex)
+        if (-not $readable) { $ex = @() }
+        $res.Present = @($tg.Targets | Where-Object { Test-AvCovered -Path $_.Path -Exclusions $ex } | ForEach-Object { $_.Path })
+        $missing = @($tg.Targets | Where-Object { -not (Test-AvCovered -Path $_.Path -Exclusions $ex) } | ForEach-Object { $_.Path })
+        if ($CheckOnly) {
+            $res.Missing = $missing
+            if (-not $readable) { & $add 'Info' ('Defender aktiv, Ausnahmen nicht lesbar (per Richtlinie verborgen?). Auszunehmen: ' + $pathText); $parts += 'Defender aktiv, Ausnahmen nicht lesbar' }
+            elseif ($missing.Count -eq 0) { & $add 'Ok' ('Defender-Ausnahmen vorhanden: ' + $pathText); $parts += "Defender - $($res.Present.Count) Ausnahmen vorhanden" }
+            elseif ($BeforeRun) { & $add 'Info' ('Defender aktiv - Ausnahme fehlt noch fuer: ' + ($missing -join '; ') + ' (traegt der Lauf ein, ausser das Haekchen unten ist aus).'); $parts += 'Defender - es fehlen ' + $missing.Count + ' Ausnahmen' }
+            else { & $add 'Warn' ('Keine Defender-Ausnahme fuer: ' + ($missing -join '; ') + " - setzen ueber 'Leistung pruefen ...' oder beim naechsten Lauf."); $parts += 'Defender - es fehlen ' + $missing.Count + ' Ausnahmen' }
+        } else {
+            $err = ''
+            if ($missing.Count -gt 0) {
+                try { Add-MpPreference -ExclusionPath $missing -ErrorAction Stop; Write-Log ('Defender-Ausnahmen eingetragen: ' + ($missing -join '; ')) 'Ok' }
+                catch { $err = $_.Exception.Message }
+            }
+            $after = $null
+            try { $after = @((Get-MpPreference -ErrorAction Stop).ExclusionPath | Where-Object { $_ } | ForEach-Object { [string]$_ }) } catch { $after = $null }
+            if ($after -and @($after | Where-Object { $_ -like 'N/A*' }).Count -gt 0) { $after = $null }
+            if ($null -eq $after) {
+                $res.Added = $missing
+                if ($err) { $res.Missing = $missing }
+            } else {
+                $res.Missing = @($missing | Where-Object { -not (Test-AvCovered -Path $_ -Exclusions $after) })
+                $res.Added = @($missing | Where-Object { Test-AvCovered -Path $_ -Exclusions $after })
+            }
+            if ($res.Missing.Count -gt 0) {
+                $why = if ($err) { "Fehler: $err" } else { 'nach dem Eintragen nicht wirksam - Ausnahmen per Gruppenrichtlinie/Intune verwaltet oder Manipulationsschutz?' }
+                & $add 'Warn' ('Defender-Ausnahmen nicht gesetzt (' + $why + '). Dort bzw. von Hand eintragen: ' + ($res.Missing -join '; '))
+                $parts += 'Defender - Ausnahmen NICHT gesetzt: ' + ($res.Missing -join '; ')
+            } else {
+                $n = @($tg.Targets).Count
+                $how = if ($null -eq $after) { ' (eingetragen, Ausnahmen per Richtlinie verborgen - nicht nachpruefbar)' } else { '' }
+                & $add 'Ok' ("Defender-Ausnahmen: $($res.Added.Count) neu, $($res.Present.Count) vorhanden$how - " + $pathText)
+                $parts += "Defender - $n Ausnahmen ($($res.Added.Count) neu, $($res.Present.Count) vorhanden)$how"
+            }
+        }
+    } elseif ($st.Defender -eq 'passiv' -or $st.Defender -eq 'unbekannt') {
+        & $add 'Warn' ($st.Text + ' - Ausnahmen beim aktiven Virenscanner einrichten: ' + $pathText)
+        if ($st.Others.Count -eq 0) { $parts += "$($st.Text) - Ausnahmen beim aktiven Virenscanner: $pathText" }
+    } else {
+        & $add 'Info' ($st.Text + $(if ($st.Others.Count -eq 0) { ', kein bekannter anderer Virenscanner - falls doch einer laeuft, dort ausnehmen: ' + $pathText } else { '' }))
+        if ($st.Others.Count -eq 0) { $parts += "kein Virenscanner erkannt ($($st.Text))" }
+    }
+
+    $res.Rows = $rows.ToArray()
+    $res.Level = if (@($res.Rows | Where-Object { $_.Level -eq 'Warn' }).Count -gt 0) { 'Warn' } elseif (@($res.Rows | Where-Object { $_.Level -eq 'Ok' }).Count -gt 0) { 'Ok' } else { 'Info' }
+    $res.Summary = $parts -join ' | '
+    return $res
+}
+
+<#
+ Verwaiste Ausnahmen: Eintraege unterhalb der Wurzeln (Programmstamm C:\AK,
+ Datenstamm), deren Ordner es nicht mehr gibt - Rest einer von Hand
+ entfernten Installation. Die Wurzel selbst zaehlt nie.
+#>
+function Get-AvOrphans {
+    param([string[]]$Exclusions, [string[]]$Roots)
+    $roots = @($Roots | ForEach-Object { ConvertTo-AvPath $_ } | Where-Object { $_ } | Select-Object -Unique)
+    $out = @()
+    foreach ($e in @($Exclusions)) {
+        $p = ConvertTo-AvPath $e
+        if (-not $p -or $p -match '[*?%]') { continue }
+        $under = @($roots | Where-Object { $p.StartsWith($_ + '\', [StringComparison]::OrdinalIgnoreCase) })
+        if ($under.Count -eq 0) { continue }
+        if (-not (Test-Path -LiteralPath $p)) { $out += [string]$e }
+    }
+    return @($out)
+}
+
+function Remove-AvOrphans {
+    param([string[]]$Paths)
+    if (@($Paths).Count -eq 0) { return '' }
+    try {
+        Remove-MpPreference -ExclusionPath $Paths -ErrorAction Stop
+        $t = 'Verwaiste Defender-Ausnahmen entfernt: ' + ($Paths -join '; ')
+        Write-Log $t 'Ok'
+        return $t
+    } catch {
+        $t = 'Verwaiste Defender-Ausnahmen nicht entfernt: ' + $_.Exception.Message
+        Write-Log $t 'Warn'
+        return $t
+    }
+}
+
+# Wurzeln fuer verwaiste Ausnahmen: Programmstamm, Datenstamm, Datenordner der Installationen
+function Get-AvOrphanRoots {
+    $roots = @($script:Settings.ProgRoot, $script:Settings.DataRoot, (Join-Path $env:SystemDrive 'AKDaten'))
+    foreach ($i in @($script:Instances)) {
+        if ($i.Paths -and $i.Paths.Data) { $roots += (Get-ParentPath ([string]$i.Paths.Data)) }
+    }
+    return @($roots | Where-Object { $_ })
+}
+
+<#
+ db.host (7.15): Windows loest "localhost" zuerst als ::1 auf; PostgreSQL von
+ WIPP hoert auf 127.0.0.1 und ::1 (listen_addresses = 'localhost' bzw. '*',
+ pg_hba 127.0.0.1/32). 127.0.0.1 spart den Umweg - aber nur, wenn PostgreSQL
+ dort auch antwortet (TCP-Test), sonst bleibt localhost.
+#>
+function Test-Loopback4 {
+    param([int]$Port)
+    $c = New-Object System.Net.Sockets.TcpClient
+    try {
+        $a = $c.BeginConnect('127.0.0.1', $Port, $null, $null)
+        if (-not $a.AsyncWaitHandle.WaitOne(2000)) { return $false }
+        $c.EndConnect($a)
+        return $true
+    } catch { return $false } finally { $c.Close() }
+}
+
+function Get-ConfigDbHost {
+    param([string]$PgHost, [bool]$Ipv4Ok)
+    if ($PgHost -ieq 'localhost' -and $Ipv4Ok) { return '127.0.0.1' }
+    return $PgHost
+}
+
+# Zeile auf "Pruefen" fuer eine vorhandene config.php ('' = nichts zu melden)
+function Get-DbHostHint {
+    param([string]$DbHost)
+    if ($DbHost -ieq 'localhost') { return "db.host = localhost - 127.0.0.1 empfohlen (Windows versucht bei localhost zuerst IPv6). Umstellen ueber 'Leistung pruefen ...'." }
+    return ''
+}
+
+function Set-InstalledDbHost {
+    param([Parameter(Mandatory)]$Plan, [int]$Port)
+    $file = Join-Path $Plan.ProgDir 'config.php'
+    $cfg = Read-InstalledConfig -ProgDir $Plan.ProgDir -PhpExe $Plan.PhpExe
+    if ($null -eq $cfg) { return [pscustomobject]@{ Ok = $false; Text = 'config.php nicht lesbar - nichts geaendert.' } }
+    $cur = [string]$cfg.db.host
+    if ($cur -ine 'localhost') { return [pscustomobject]@{ Ok = $true; Text = "db.host ist '$cur' - nichts zu aendern." } }
+    $p = if ($cfg.db.port) { [int]$cfg.db.port } else { $Port }
+    if (-not (Test-Loopback4 -Port $p)) { return [pscustomobject]@{ Ok = $false; Text = "PostgreSQL antwortet nicht auf 127.0.0.1:$p - db.host bleibt localhost (listen_addresses pruefen)." } }
+    $allowed = @("'localhost'")
+    try { $allowed += (ConvertTo-PhpLiteral $cur) } catch { }
+    try {
+        $e = Edit-InstalledConfig -Plan $Plan -Orig ([System.IO.File]::ReadAllBytes($file)) -Values ([ordered]@{ 'db.host' = '127.0.0.1' }) -Allowed @{ 'db.host' = $allowed }
+        $t = "db.host auf 127.0.0.1 umgestellt (php -l und Vergleich ohne Befund). Vorheriger Stand: $($e.Backup)"
+        Write-Log $t 'Ok'
+        return [pscustomobject]@{ Ok = $true; Text = $t }
+    } catch {
+        $t = 'config.php nicht geaendert: ' + $_.Exception.Message
+        Write-Log $t 'Warn'
+        return [pscustomobject]@{ Ok = $false; Text = $t }
+    }
 }
 
 # ==============================================================================
@@ -4868,6 +5234,8 @@ function Get-StepPlan {
                  else { 'Programmcode: vorhandener Ordner' }
     $s.Add(@{ Key = 'code';     Title = $codeTitle; Fatal = $true })
     $s.Add(@{ Key = 'folders';  Title = 'Datenordner Data, Cache, Logs, Temp'; Fatal = $true })
+    $avTitle = if ($Plan.AvExcl) { 'Virenscanner: Ausnahmen fuer Programm, Cache, Temp (nicht Data)' } else { 'Virenscanner: nur pruefen (Ausnahmen abgewaehlt)' }
+    $s.Add(@{ Key = 'avexcl';   Title = $avTitle; Fatal = $false })
     $s.Add(@{ Key = 'iis';      Title = 'IIS: App-Pool, Website, Upload-Grenze'; Fatal = $true })
     $s.Add(@{ Key = 'warmup';   Title = 'IIS: Kaltstart vermeiden (immer an, Aufwaermen, Recycling nachts)'; Fatal = $false })
     $s.Add(@{ Key = 'acl';      Title = 'Rechte: Programm-, Daten-, Gemeinsamer Ordner'; Fatal = $true })
@@ -4935,6 +5303,7 @@ function Invoke-Installation {
         DmsAccess = $null
         DmsAdmins = $null
         Setup = $null
+        Av = $null
     }
     $rows = New-Object System.Collections.Generic.List[object]
     $steps = Get-StepPlan -Plan $Plan
@@ -5144,6 +5513,15 @@ function Invoke-Installation {
                         foreach ($h in $sr.Hints) { Write-Log $h 'Warn'; $rows.Add(@{ Level = 'Warn'; Name = 'services.json'; Text = $h }) }
                         if (-not $sr.Ok) { throw $sr.Text }
                         if ($sr.Hints.Count -gt 0) { $state = 'Warn' }
+                    }
+                    'avexcl' {
+                        $av = Invoke-AvExclusions -List (Get-AvList -ProgDir $Plan.ProgDir) -ProgDir $Plan.ProgDir -Paths $Plan.Paths -CheckOnly:(-not $Plan.AvExcl)
+                        if (-not $Plan.AvExcl) { $av.Summary = 'abgewaehlt (nichts eingetragen) - ' + $av.Summary }
+                        $script:Result.Av = $av
+                        foreach ($r in $av.Rows) {
+                            Write-Log $r.Text $r.Level
+                            if ($r.Level -eq 'Warn') { $rows.Add(@{ Level = 'Warn'; Name = 'Virenscanner'; Text = $r.Text }); $state = 'Warn' }
+                        }
                     }
                     'setup' {
                         $su = Invoke-ProgramSetup -Plan $Plan
@@ -5751,12 +6129,12 @@ function Show-PathDetails {
 
 $script:PnlCheck = New-Page
 $script:LblCheckHead = New-Label $script:PnlCheck 0 0 $pw 30 'Prüfen' $script:ColDark $fontHead
-$script:LvCheck = New-ResultList $script:PnlCheck 36 232 140
+$script:LvCheck = New-ResultList $script:PnlCheck 36 206 140
 
 $grpCode = New-Object System.Windows.Forms.GroupBox
 $grpCode.Text     = ' Programmcode '
-$grpCode.Location = New-Object System.Drawing.Point(0, 276)
-$grpCode.Size     = New-Object System.Drawing.Size($pw, 82)
+$grpCode.Location = New-Object System.Drawing.Point(0, 250)
+$grpCode.Size     = New-Object System.Drawing.Size($pw, 108)
 $grpCode.Anchor   = 'Top,Left,Right'
 $script:PnlCheck.Controls.Add($grpCode)
 $script:RbZip      = New-Ctl System.Windows.Forms.RadioButton $grpCode 12 22 110 22 'ZIP-Datei:'
@@ -5768,6 +6146,12 @@ $script:BtnRecheck.Anchor = 'Top,Right'
 $script:BtnCfAdd = New-Ctl System.Windows.Forms.Button $grpCode ($pw - 170) 50 156 26 'Cloudflare nachtragen ...'
 $script:BtnCfAdd.Anchor = 'Top,Right'
 $script:BtnCfAdd.Visible = $false
+# 7.15: Virenscanner-Ausnahmen (Standard an) und Dialog fuer vorhandene Installationen
+$script:ChkAvExcl = New-Ctl System.Windows.Forms.CheckBox $grpCode 12 78 674 22 'Virenscanner-Ausnahmen setzen (Programm, Cache, Temp - nicht Data)'
+$script:ChkAvExcl.Checked = $true
+$script:BtnPerf = New-Ctl System.Windows.Forms.Button $grpCode ($pw - 170) 78 156 26 'Leistung pruefen ...'
+$script:BtnPerf.Anchor = 'Top,Right'
+$script:BtnPerf.Visible = $false
 
 $script:GrpBackup = New-Object System.Windows.Forms.GroupBox
 $script:GrpBackup.Text     = ' Sicherung vor dem Aktualisieren '
@@ -5818,6 +6202,7 @@ function Initialize-CheckInputs {
     $script:RbZip.Checked = ($t.Kind -eq 'new' -and [bool]$hasZip -and -not $filled)
     $script:RbExisting.Checked = -not $script:RbZip.Checked
     $script:ChkSkipBackup.Checked = $false
+    $script:ChkAvExcl.Checked = $true
     $script:ChkBackupOk.Checked = $false
     $script:ChkBackupOk.Enabled = $false
     $script:ChkAdoptDb.Checked = $false
@@ -5860,6 +6245,76 @@ function Show-CloudflareDialog {
         if ($err.Count -gt 0) { $lErr.Text = $err -join ' '; return }
         $r = Set-InstalledCloudflare -Plan $plan -Team $team -Aud $aud
         if ($r.Ok) { Show-Info $r.Text 'Cloudflare Access' } else { Show-Warn $r.Text 'Cloudflare Access' }
+        $d.DialogResult = 'OK'; $d.Close()
+    })
+    [void]$d.ShowDialog($script:Form)
+    $d.Dispose()
+    if ($d.DialogResult -eq 'OK') { Invoke-CheckPage }
+}
+
+# Dialog "Leistung pruefen" (7.15): Virenscanner-Ausnahmen setzen, verwaiste
+# Ausnahmen entfernen, db.host auf 127.0.0.1 umstellen (nur nach Bestaetigung)
+function Show-PerfDialog {
+    $plan = $script:Plan
+    if (-not $plan) { return }
+    Set-Busy $true
+    try {
+        $list = Get-AvList -ProgDir $plan.ProgDir
+        $st = Get-AvStatus -List $list
+        $av = Invoke-AvExclusions -List $list -ProgDir $plan.ProgDir -Paths $plan.Paths -CheckOnly -Status $st
+        $orphans = @()
+        if ($st.Active -and $null -ne $st.Exclusions) { $orphans = @(Get-AvOrphans -Exclusions $st.Exclusions -Roots (Get-AvOrphanRoots)) }
+        $cfg = Read-InstalledConfig -ProgDir $plan.ProgDir -PhpExe $plan.PhpExe
+    } finally { Set-Busy $false }
+    $dbHost = if ($cfg -and $cfg.db) { [string]$cfg.db.host } else { '' }
+
+    $lines = New-Object System.Collections.Generic.List[string]
+    $lines.Add('VIRENSCANNER (Liste: ' + $list.Source + ')')
+    $lines.Add('  ' + $st.Text)
+    foreach ($r in $av.Rows) { $lines.Add(('  [{0}] {1}' -f $r.Level.ToUpperInvariant(), $r.Text)) }
+    if ($orphans.Count -gt 0) {
+        $lines.Add('  Verwaiste Defender-Ausnahmen (Ordner gibt es nicht mehr):')
+        foreach ($o in $orphans) { $lines.Add('    ' + $o) }
+    }
+    $lines.Add('')
+    $lines.Add('DATENBANK-ADRESSE')
+    $lines.Add('  db.host = ' + $(if ($dbHost) { $dbHost } else { '(nicht lesbar)' }) + $(if ($dbHost -ieq 'localhost') { ' - 127.0.0.1 empfohlen (Windows versucht bei localhost zuerst IPv6)' } else { '' }))
+
+    $d = New-Object System.Windows.Forms.Form
+    $d.Text = 'Leistung pruefen - ' + $plan.Ordner; $d.FormBorderStyle = 'FixedDialog'; $d.MaximizeBox = $false; $d.MinimizeBox = $false
+    $d.StartPosition = 'CenterParent'; $d.ClientSize = New-Object System.Drawing.Size(760, 440); $d.Font = $script:Form.Font
+    $tb = New-Object System.Windows.Forms.TextBox
+    $tb.Multiline = $true; $tb.ReadOnly = $true; $tb.ScrollBars = 'Vertical'; $tb.WordWrap = $true
+    $tb.Location = New-Object System.Drawing.Point(16, 12); $tb.Size = New-Object System.Drawing.Size(728, 270)
+    $tb.Text = $lines -join "`r`n"
+    $d.Controls.Add($tb)
+    $missing = @($av.Missing)
+    $bSet = New-Ctl System.Windows.Forms.Button $d 16 292 230 30 'Ausnahmen setzen'
+    $bSet.Enabled = ($st.Active -and ($missing.Count -gt 0 -or $null -eq $st.Exclusions))
+    $bOrph = New-Ctl System.Windows.Forms.Button $d 254 292 230 30 ('Verwaiste entfernen (' + $orphans.Count + ')')
+    $bOrph.Enabled = ($orphans.Count -gt 0)
+    $chkHost = New-Ctl System.Windows.Forms.CheckBox $d 16 336 560 22 'db.host in der config.php auf 127.0.0.1 umstellen (vorher Sicherung)'
+    $chkHost.Enabled = ($dbHost -ieq 'localhost')
+    $bHost = New-Ctl System.Windows.Forms.Button $d 584 332 160 30 'Uebernehmen'
+    $bHost.Enabled = $false
+    $chkHost.Add_CheckedChanged({ $bHost.Enabled = $chkHost.Checked })
+    $bNo = New-Ctl System.Windows.Forms.Button $d 640 396 104 30 'Schliessen'
+    $bNo.DialogResult = 'Cancel'; $d.CancelButton = $bNo
+    $bSet.Add_Click({
+        $r = Invoke-AvExclusions -List $list -ProgDir $plan.ProgDir -Paths $plan.Paths
+        $txt = (@($r.Rows | ForEach-Object { $_.Text }) -join "`r`n`r`n")
+        if ($r.Level -eq 'Warn') { Show-Warn $txt 'Virenscanner' } else { Show-Info $txt 'Virenscanner' }
+        $d.DialogResult = 'OK'; $d.Close()
+    })
+    $bOrph.Add_Click({
+        if (-not (Show-Confirm ("Diese Defender-Ausnahmen entfernen?`r`n`r`n" + ($orphans -join "`r`n")) 'Verwaiste Ausnahmen')) { return }
+        Show-Info (Remove-AvOrphans -Paths $orphans) 'Virenscanner'
+        $d.DialogResult = 'OK'; $d.Close()
+    })
+    $bHost.Add_Click({
+        if (-not (Show-Confirm "db.host in der config.php von localhost auf 127.0.0.1 umstellen? Vorher legt SNAIL eine Sicherung an; die Aenderung gilt ab der naechsten Anfrage." 'Datenbank-Adresse')) { return }
+        $r = Set-InstalledDbHost -Plan $plan -Port ([int]$plan.Pg.Port)
+        if ($r.Ok) { Show-Info $r.Text 'Datenbank-Adresse' } else { Show-Warn $r.Text 'Datenbank-Adresse' }
         $d.DialogResult = 'OK'; $d.Close()
     })
     [void]$d.ShowDialog($script:Form)
@@ -5924,6 +6379,7 @@ function Invoke-CheckPage {
     $script:GrpAdopt.Visible = $adopt
     if ($res.Plan) { $script:RbExisting.Text = "Vorhandenen Programmordner nutzen: $($res.Plan.ProgDir)" + $(if ($t.Kind -eq 'installed') { ' (= Einrichtung wiederholen; ZIP = Aktualisieren)' } else { '' }) }
     $script:BtnCfAdd.Visible = [bool]($res.Plan -and $t.Kind -eq 'installed' -and $res.Plan.PhpExe)
+    $script:BtnPerf.Visible = $script:BtnCfAdd.Visible
     $verb = Get-RunVerb -Mode $(if ($res.Plan) { $res.Plan.Mode } else { '' })
     $script:LblCheckHint.Text = if ($res.Ok -and $adopt) {
         'Datenbank bzw. Rolle gibt es schon (gelb markiert). "Installieren" erst nach dem Häkchen "übernehmen" - die alten Daten bleiben dann erhalten.'
@@ -6153,6 +6609,9 @@ function Get-FinishAccess {
     if ($r.Setup -and $r.Setup.Ran) {
         $lines.Add(("Einrichtung: {0}" -f $r.Setup.Summary))
     }
+    if ($r.Av -and $r.Av.Summary) {
+        $lines.Add(("Virenscanner: {0}" -f $r.Av.Summary))
+    }
     if ($r.DmsAdmins) {
         $dd = $r.DmsAdmins
         $lines.Add($(if ($dd.Kind -eq 'notdms') { 'Admins DMS : nicht im Modus dms - nichts zu tun' } elseif ($dd.Ok) { ("Admins DMS : {0} uebernommen ({1} neu admin, {2} bestand)" -f (@($dd.Admin).Count + @($dd.Existing).Count), @($dd.Admin).Count, @($dd.Existing).Count) } else { 'Admins DMS : nicht (vollstaendig) uebernommen - siehe Hinweise unten' }))
@@ -6349,7 +6808,7 @@ function Update-NextState {
             $script:BtnBack.Enabled = -not $script:Busy
         }
         'finish' {
-            $script:BtnNext.Text    = 'Schließen'
+            $script:BtnNext.Text    = 'Schliessen'
             $script:BtnNext.Enabled = $true
             $script:BtnBack.Enabled = $false
         }
@@ -6377,6 +6836,7 @@ function Start-Install {
     if (-not $plan) { return }
     if ($script:CurrentPage -eq 'check') {
         $plan.SkipBackup = ($plan.Mode -eq 'update' -and $script:ChkSkipBackup.Checked)
+        $plan.AvExcl = [bool]$script:ChkAvExcl.Checked
         if ($plan.SkipBackup -and -not $script:ChkBackupOk.Checked) { Show-Warn 'Sicherung überspringen nur mit Bestätigung einer anderen Sicherung.'; return }
         $plan.AdoptDb = ($plan.DbAdoptNeeded -and $script:ChkAdoptDb.Checked)
         if ($plan.DbAdoptNeeded -and -not $plan.AdoptDb) { Show-Warn 'Datenbank bzw. Rolle gibt es schon - installiert wird nur mit dem Häkchen "übernehmen".'; return }
@@ -6476,6 +6936,7 @@ $script:TxtZip.Add_TextChanged({ Set-CheckDirty })
 foreach ($c in @($script:RbZip, $script:RbExisting)) { $c.Add_CheckedChanged({ Set-CheckDirty }) }
 $script:BtnRecheck.Add_Click({ Invoke-CheckPage })
 $script:BtnCfAdd.Add_Click({ Show-CloudflareDialog })
+$script:BtnPerf.Add_Click({ Show-PerfDialog })
 $script:ChkSkipBackup.Add_CheckedChanged({
     $script:ChkBackupOk.Enabled = $script:ChkSkipBackup.Checked
     if (-not $script:ChkSkipBackup.Checked) { $script:ChkBackupOk.Checked = $false }

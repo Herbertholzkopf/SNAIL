@@ -8,7 +8,7 @@
 [CmdletBinding()]
 param(
     [string]$IconFile = 'setup.ico',
-    [string]$Version  = '7.14.0.0'
+    [string]$Version  = '7.15.0.0'
 )
 
 $ErrorActionPreference = 'Stop'
