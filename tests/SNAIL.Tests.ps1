@@ -781,8 +781,12 @@ Test-Case 'Virenscanner: Erkennung - aktiv, passiv, aus, fehlt, Fehler, andere D
     Set-MpFake -AvOn $false; Assert-Equal 'aus' (Get-AvStatus -List $avList).Defender
     Set-MpFake -Throw $true; Assert-Equal 'unbekannt' (Get-AvStatus -List $avList).Defender
     Set-MpFake -Installed $false; $s = Get-AvStatus -List $avList; Assert ($s.Defender -eq 'fehlt' -and -not $s.Active) $s.Text
-    Set-MpFake -Running @('ekrn', 'SAVService', 'Sophos Endpoint Defense Service', 'Sense'); $s = Get-AvStatus -List $avList
+    Set-MpFake -Running @('ekrn', 'SAVService', 'SEDService', 'Sense'); $s = Get-AvStatus -List $avList
     Assert-Equal 'ESET,Sophos' ($s.Others -join ',') 'je Produkt einmal, Sense (MDE) zaehlt nicht'
+    Assert-Equal 1 @($s.Infos).Count ('Sense als Hinweis: ' + ($s.Infos -join ','))
+    Set-MpFake -Running @('AVP21.3', 'SEDService'); $s = Get-AvStatus -List $avList
+    Assert-Equal 'Kaspersky,Sophos' (($s.Others | Sort-Object) -join ',') 'Platzhalter AVP*, Dienstname SEDService'
+    foreach ($d in $avList.Services) { Assert ([string]$d.dienst -notmatch ' ') "Dienstname ohne Leerzeichen: $($d.dienst)"; Assert (@('fremd', 'info') -contains [string]$d.art) "art: $($d.dienst)" }
     Set-MpFake -Ex @('N/A: Must be an administrator to view exclusions'); Assert ($null -eq (Get-AvStatus -List $avList).Exclusions) 'verborgen = nicht lesbar'
 }
 Test-Case 'Virenscanner: Defender aktiv - setzt nur Fehlendes, zweiter Lauf nichts, Data nie' {

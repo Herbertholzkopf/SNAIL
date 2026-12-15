@@ -4880,44 +4880,216 @@ function Test-Installation {
  Ausnahmen setzt SNAIL nur bei aktivem Defender (Add-MpPreference), bei
  anderen Virenscannern warnt es mit Produkt und Pfadliste.
  Herkunft der eingebauten Kopie: projektvorlage tools/virenscanner.json,
- v3.16 (e80761a9) - bei Aenderungen der Vorlage mitziehen (Test vergleicht).
+ v3.16 (db470e21) - bei Aenderungen der Vorlage mitziehen (Test vergleicht).
 #>
-$script:AvListOrigin = 'Vorlage v3.16, e80761a9'
+$script:AvListOrigin = 'Vorlage v3.16, db470e21'
 $script:AvListFallback = @'
 {
   "format": 1,
-  "beschreibung": "Gemeinsame Liste fuer tools/windows-pruefung.ps1, WIPP und SNAIL: Dienste bekannter Virenscanner (ausser Microsoft Defender) und welche Ordner der Anwendung vom Echtzeitschutz ausgenommen werden sollen. Nur ASCII.",
+  "beschreibung": "Gemeinsame Liste fuer tools/windows-pruefung.ps1, WIPP und SNAIL (die Vorlage pflegt sie, WIPP und SNAIL ziehen nach): Dienste bekannter Virenscanner und welche Ordner der Anwendung vom Echtzeitschutz ausgenommen werden sollen. dienst ist der Dienstname (Get-Service -Name, nie der Anzeigename mit Leerzeichen) und darf * enthalten (z. B. AVP* fuer Kaspersky AVP21.3). art: fremd = anderer Virenscanner (WARNUNG mit Ordnern), info = nur Hinweis, nie als anderer Virenscanner melden (Microsoft Defender for Endpoint, Dienst Sense, gehoert zu Defender). Nur ASCII.",
   "ausnahmen": {
-    "ordner": ["programm", "paths.temp", "paths.cache"],
-    "nicht": ["paths.data"],
-    "hinweis": "Programmordner (PHP-Dateien, Lesen bei jeder Anfrage), Temp und Cache (viele kurze Dateien). Der Datenordner (Dokumente von aussen) bleibt geprueft."
+    "ordner": [
+      "programm",
+      "paths.temp",
+      "paths.cache"
+    ],
+    "nicht": [
+      "paths.data"
+    ],
+    "hinweis": "Programmordner (PHP-Dateien, Lesen bei jeder Anfrage), Temp und Cache (viele kurze Dateien). Der Datenordner (Dokumente von aussen) bleibt geprueft.",
+    "prozesse": "keine - eine Prozessausnahme fuer php-cgi.exe wuerde auch den Datenordner ausnehmen"
   },
   "dienste": [
-    { "dienst": "SentinelAgent", "produkt": "SentinelOne" },
-    { "dienst": "CSFalconService", "produkt": "CrowdStrike Falcon" },
-    { "dienst": "ekrn", "produkt": "ESET" },
-    { "dienst": "AVP", "produkt": "Kaspersky" },
-    { "dienst": "klnagent", "produkt": "Kaspersky Security Center Agent" },
-    { "dienst": "SAVService", "produkt": "Sophos" },
-    { "dienst": "Sophos Endpoint Defense Service", "produkt": "Sophos" },
-    { "dienst": "SepMasterService", "produkt": "Symantec Endpoint Protection" },
-    { "dienst": "mfemms", "produkt": "Trellix / McAfee" },
-    { "dienst": "masvc", "produkt": "Trellix / McAfee Agent" },
-    { "dienst": "TmCCSF", "produkt": "Trend Micro" },
-    { "dienst": "ds_agent", "produkt": "Trend Micro Deep Security" },
-    { "dienst": "WRSVC", "produkt": "Webroot" },
-    { "dienst": "bdservicehost", "produkt": "Bitdefender" },
-    { "dienst": "EPSecurityService", "produkt": "Bitdefender GravityZone" },
-    { "dienst": "CylanceSvc", "produkt": "Cylance" },
-    { "dienst": "CbDefense", "produkt": "VMware Carbon Black" },
-    { "dienst": "cyserver", "produkt": "Palo Alto Cortex XDR" },
-    { "dienst": "fshoster", "produkt": "WithSecure / F-Secure" },
-    { "dienst": "AVKService", "produkt": "G DATA" },
-    { "dienst": "AvastSvc", "produkt": "Avast" },
-    { "dienst": "AVGSvc", "produkt": "AVG" },
-    { "dienst": "MBAMService", "produkt": "Malwarebytes" },
-    { "dienst": "PSUAService", "produkt": "Panda / WatchGuard" },
-    { "dienst": "HitmanPro.Alert", "produkt": "Sophos HitmanPro" }
+    {
+      "dienst": "SentinelAgent",
+      "produkt": "SentinelOne",
+      "art": "fremd"
+    },
+    {
+      "dienst": "CSFalconService",
+      "produkt": "CrowdStrike Falcon",
+      "art": "fremd"
+    },
+    {
+      "dienst": "ekrn",
+      "produkt": "ESET",
+      "art": "fremd"
+    },
+    {
+      "dienst": "AVP*",
+      "produkt": "Kaspersky",
+      "art": "fremd"
+    },
+    {
+      "dienst": "klnagent",
+      "produkt": "Kaspersky Security Center Agent",
+      "art": "fremd"
+    },
+    {
+      "dienst": "SAVService",
+      "produkt": "Sophos",
+      "art": "fremd"
+    },
+    {
+      "dienst": "SEDService",
+      "produkt": "Sophos",
+      "art": "fremd"
+    },
+    {
+      "dienst": "SepMasterService",
+      "produkt": "Symantec Endpoint Protection",
+      "art": "fremd"
+    },
+    {
+      "dienst": "mfemms",
+      "produkt": "Trellix / McAfee",
+      "art": "fremd"
+    },
+    {
+      "dienst": "masvc",
+      "produkt": "Trellix / McAfee Agent",
+      "art": "fremd"
+    },
+    {
+      "dienst": "TmCCSF",
+      "produkt": "Trend Micro",
+      "art": "fremd"
+    },
+    {
+      "dienst": "ds_agent",
+      "produkt": "Trend Micro Deep Security",
+      "art": "fremd"
+    },
+    {
+      "dienst": "WRSVC",
+      "produkt": "Webroot",
+      "art": "fremd"
+    },
+    {
+      "dienst": "bdservicehost",
+      "produkt": "Bitdefender",
+      "art": "fremd"
+    },
+    {
+      "dienst": "EPSecurityService",
+      "produkt": "Bitdefender GravityZone",
+      "art": "fremd"
+    },
+    {
+      "dienst": "CylanceSvc",
+      "produkt": "Cylance",
+      "art": "fremd"
+    },
+    {
+      "dienst": "CbDefense",
+      "produkt": "VMware Carbon Black",
+      "art": "fremd"
+    },
+    {
+      "dienst": "cyserver",
+      "produkt": "Palo Alto Cortex XDR",
+      "art": "fremd"
+    },
+    {
+      "dienst": "fshoster",
+      "produkt": "WithSecure / F-Secure",
+      "art": "fremd"
+    },
+    {
+      "dienst": "AVKService",
+      "produkt": "G DATA",
+      "art": "fremd"
+    },
+    {
+      "dienst": "AvastSvc",
+      "produkt": "Avast",
+      "art": "fremd"
+    },
+    {
+      "dienst": "AVGSvc",
+      "produkt": "AVG",
+      "art": "fremd"
+    },
+    {
+      "dienst": "MBAMService",
+      "produkt": "Malwarebytes",
+      "art": "fremd"
+    },
+    {
+      "dienst": "PSUAService",
+      "produkt": "Panda / WatchGuard",
+      "art": "fremd"
+    },
+    {
+      "dienst": "HitmanPro.Alert",
+      "produkt": "Sophos HitmanPro",
+      "art": "fremd"
+    },
+    {
+      "dienst": "mfefire",
+      "produkt": "Trellix / McAfee (Firewall)",
+      "art": "fremd"
+    },
+    {
+      "dienst": "McShield",
+      "produkt": "Trellix / McAfee",
+      "art": "fremd"
+    },
+    {
+      "dienst": "ntrtscan",
+      "produkt": "Trend Micro Apex One",
+      "art": "fremd"
+    },
+    {
+      "dienst": "TMBMServer",
+      "produkt": "Trend Micro Apex One",
+      "art": "fremd"
+    },
+    {
+      "dienst": "kavfs",
+      "produkt": "Kaspersky fuer Windows Server",
+      "art": "fremd"
+    },
+    {
+      "dienst": "bdredline",
+      "produkt": "Bitdefender",
+      "art": "fremd"
+    },
+    {
+      "dienst": "hmpalertsvc",
+      "produkt": "Sophos HitmanPro.Alert",
+      "art": "fremd"
+    },
+    {
+      "dienst": "AVKWCtl",
+      "produkt": "G DATA",
+      "art": "fremd"
+    },
+    {
+      "dienst": "GDScan",
+      "produkt": "G DATA",
+      "art": "fremd"
+    },
+    {
+      "dienst": "VSSERV",
+      "produkt": "Bitdefender",
+      "art": "fremd"
+    },
+    {
+      "dienst": "xagt",
+      "produkt": "Trellix Endpoint Security (HX, ehem. FireEye)",
+      "art": "fremd"
+    },
+    {
+      "dienst": "SophosHealth",
+      "produkt": "Sophos",
+      "art": "fremd"
+    },
+    {
+      "dienst": "Sense",
+      "produkt": "Microsoft Defender for Endpoint",
+      "art": "info"
+    }
   ]
 }
 '@
@@ -4999,7 +5171,7 @@ function Get-AvTargets {
 #>
 function Get-AvStatus {
     param([Parameter(Mandatory)]$List)
-    $r = [pscustomobject]@{ Defender = 'fehlt'; Active = $false; Text = 'Microsoft Defender nicht installiert'; Others = @(); Exclusions = $null }
+    $r = [pscustomobject]@{ Defender = 'fehlt'; Active = $false; Text = 'Microsoft Defender nicht installiert'; Others = @(); Infos = @(); Exclusions = $null }
     if (Get-Command Get-MpComputerStatus -ErrorAction SilentlyContinue) {
         try {
             $s = Get-MpComputerStatus -ErrorAction Stop
@@ -5019,13 +5191,17 @@ function Get-AvStatus {
             if (@($ex | Where-Object { $_ -like 'N/A*' }).Count -eq 0) { $r.Exclusions = $ex }
         } catch { $r.Exclusions = $null }
     }
-    $others = @()
+    # art: fremd (Standard) = anderer Virenscanner; info = nur Hinweis (z. B. Sense)
+    $others = @(); $infos = @()
     foreach ($d in $List.Services) {
         $svc = $null
-        try { $svc = Get-Service -Name ([string]$d.dienst) -ErrorAction SilentlyContinue } catch { $svc = $null }
-        if ($svc -and [string]$svc.Status -eq 'Running') { $others += [string]$d.produkt }
+        try { $svc = @(Get-Service -Name ([string]$d.dienst) -ErrorAction SilentlyContinue | Where-Object { [string]$_.Status -eq 'Running' }) } catch { $svc = $null }
+        if (@($svc).Count -gt 0) {
+            if ([string]$d.art -eq 'info') { $infos += [string]$d.produkt } else { $others += [string]$d.produkt }
+        }
     }
     $r.Others = @($others | Select-Object -Unique)
+    $r.Infos = @($infos | Select-Object -Unique)
     return $r
 }
 
@@ -5059,6 +5235,7 @@ function Invoke-AvExclusions {
     $res.Status = $st
     $parts = @()
 
+    foreach ($p in @($st.Infos)) { & $add 'Info' ("$p laeuft - kein anderer Virenscanner, die Ausnahmen gelten ueber Defender.") }
     foreach ($p in $st.Others) {
         & $add 'Warn' ("$p erkannt - dort Ausnahmen einrichten (nicht den Datenordner): $pathText")
         $parts += "$p erkannt - dort ausnehmen: $pathText"
