@@ -46,7 +46,7 @@ if ($err.Count -gt 0) { throw "Parserfehler: $($err[0].Message)" }
 foreach ($f in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) {
     . ([scriptblock]::Create($f.Extent.Text))
 }
-foreach ($v in @('$script:KnownNeeds', '$script:OptionalConfigKeys', '$script:PhpConfigHelpers', '$script:ConfigAutoKeys', '$script:PhpConfigState', '$script:PhpConfigVerify', '$script:ConfigV4Keys', '$script:DbIcuLocale', '$script:SecretMask', '$script:TileIcons', '$script:AudioMaxMbDefault', '$script:MemoryMinMbDefault', '$script:FastCgiMinTimeout', '$script:ProgramTokenPattern', '$script:TaskWaitSeconds', '$script:WarmupPath', '$script:CfTeamHelp', '$script:CfAudHelp', '$script:WarmupFallback', '$script:FastCgiWant', '$script:OpcacheWant', '$script:AvListFallback')) {
+foreach ($v in @('$script:KnownNeeds', '$script:OptionalConfigKeys', '$script:PhpConfigHelpers', '$script:ConfigAutoKeys', '$script:PhpConfigState', '$script:PhpConfigVerify', '$script:ConfigV4Keys', '$script:DbIcuLocale', '$script:SecretMask', '$script:TileIcons', '$script:AudioMaxMbDefault', '$script:MemoryMinMbDefault', '$script:FastCgiMinTimeout', '$script:ProgramTokenPattern', '$script:TaskWaitSeconds', '$script:WarmupPath', '$script:CfTeamHelp', '$script:CfAudHelp', '$script:WarmupFallback', '$script:FastCgiWant', '$script:OpcacheWant', '$script:AvListFallback', '$script:AvListOrigin')) {
     $a = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq $v }, $true)
     . ([scriptblock]::Create($a.Extent.Text))
 }
@@ -735,7 +735,7 @@ function Set-MpFake([bool]$Installed = $true, [bool]$AvOn = $true, [string]$Mode
 function Get-MpPreference { [CmdletBinding()] param() [pscustomobject]@{ ExclusionPath = @($script:Mp.Ex) } }
 function Add-MpPreference { [CmdletBinding()] param([string[]]$ExclusionPath) $script:Mp.Added += $ExclusionPath; if ($script:Mp.Sticky) { foreach ($p in $ExclusionPath) { if (-not $script:Mp.Ex.Contains($p)) { $script:Mp.Ex.Add($p) } } } }
 function Remove-MpPreference { [CmdletBinding()] param([string[]]$ExclusionPath) $script:Mp.Removed += $ExclusionPath; foreach ($p in $ExclusionPath) { [void]$script:Mp.Ex.Remove($p) } }
-function Get-Service { [CmdletBinding()] param([string]$Name) if ($script:Mp.Running -contains $Name) { [pscustomobject]@{ Name = $Name; Status = 'Running' } } }
+function Get-Service { [CmdletBinding()] param([string]$Name) foreach ($r in $script:Mp.Running) { if ($r -like $Name) { [pscustomobject]@{ Name = $r; Status = 'Running' } } } }
 $avPaths = [pscustomobject]@{ Data = 'D:\AK\projekt\Data'; Cache = 'D:\AK\projekt\Cache'; Logs = 'D:\AK\projekt\Logs'; Temp = 'D:\AK\projekt\Temp' }
 $avList = Get-AvList -ProgDir ''
 
@@ -757,7 +757,7 @@ Test-Case 'Virenscanner: eingebaute Liste = tools/virenscanner.json der Vorlage 
     Assert ($l.Source -like '*virenscanner.json' -and ($l.Folders -join ',') -eq 'programm') $l.Source
     [System.IO.File]::WriteAllText((Join-Path $pd 'tools/virenscanner.json'), '{"format":2}')
     $l = Get-AvList -ProgDir $pd
-    Assert ($l.Source -match 'eingebaute Kopie' -and $l.Folders.Count -eq 3) "Format 2 -> Kopie: $($l.Source)"
+    Assert ($l.Source -match 'eingebaute Kopie' -and $l.Source -match 'Vorlage v3\.16' -and $l.Folders.Count -eq 3) "Format 2 -> Kopie mit Herkunft: $($l.Source)"
 }
 Test-Case 'Virenscanner: Ordner = Programm, Temp, Cache; nie Data und nie ein Ordner, der Data enthaelt' {
     $t = Get-AvTargets -List $avList -ProgDir 'C:\AK\projekt\' -Paths $avPaths
@@ -847,6 +847,13 @@ Test-Case 'Virenscanner: verwaiste Ausnahmen nur unter C:\AK bzw. dem Datenstamm
     $t = Remove-AvOrphans -Paths @('C:\AK\alt')
     Assert ($t -match 'entfernt' -and ($script:Mp.Ex -join ',') -eq 'C:\AK\projekt') $t
     Assert-Equal '' (Remove-AvOrphans -Paths @()) 'leer: nichts'
+    # Pfade von WIPP (defender-ausnahmen.json) nie als verwaist
+    $wj = Join-Path $tmp 'av/defender-ausnahmen.json'
+    [System.IO.File]::WriteAllText($wj, '{"format":1,"gesetzt_von_wipp":["C:\\Program Files\\PHP"],"vorhanden":["D:\\AK\\alt"],"defender_aktiv":true,"fremd_virenscanner":[]}')
+    Assert-Equal 'C:\Program Files\PHP|D:\AK\alt' ((Get-WippAvPaths -Path $wj) -join '|')
+    Assert-Equal 0 @(Get-WippAvPaths -Path (Join-Path $tmp 'av/fehlt.json')).Count 'ohne Datei'
+    if ($IsWindows) { Assert-Equal 0 @(Get-AvOrphans -Exclusions @('D:\AK\alt') -Roots @('D:\AK') -Keep (Get-WippAvPaths -Path $wj)).Count 'WIPP-Pfad bleibt' }
+    Assert-Equal 0 @(Get-AvOrphans -Exclusions @('Q:\AK\alt') -Roots @('Q:\AK') -Keep @('q:\ak\alt\')).Count 'Keep schlaegt verwaist'
 }
 Test-Case 'Virenscanner: Schritt avexcl nach folders, nie fatal, Titel je Haekchen; Fertig-Zeile; Knopf und Haekchen' {
     $p = [pscustomobject]@{ Mode = 'install'; Kind = 'new'; Inst = [pscustomobject]@{ Firewall = $false }; DmsRole = 'local'; AvExcl = $true; Source = $null; ProgDir = 'C:\AK\x'; SkipBackup = $false }

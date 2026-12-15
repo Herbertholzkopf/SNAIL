@@ -153,6 +153,7 @@ $script:WippDir      = Join-Path $env:ProgramData 'WIPP'
 $script:WippPhpFile  = Join-Path $script:WippDir 'php-pfad.txt'
 $script:WippPgJson   = Join-Path $script:WippDir 'postgres.json'
 $script:WippPgCred   = Join-Path $script:WippDir 'postgres-zugangsdaten.txt'
+$script:WippAvJson   = Join-Path $script:WippDir 'defender-ausnahmen.json'
 
 # Eigene Ablage
 $script:SnailDir   = Join-Path $env:ProgramData 'SNAIL'
@@ -4878,7 +4879,10 @@ function Test-Installation {
  Dienst aus der Liste (root\SecurityCenter2 gibt es auf Server nicht).
  Ausnahmen setzt SNAIL nur bei aktivem Defender (Add-MpPreference), bei
  anderen Virenscannern warnt es mit Produkt und Pfadliste.
+ Herkunft der eingebauten Kopie: projektvorlage tools/virenscanner.json,
+ v3.16 (e80761a9) - bei Aenderungen der Vorlage mitziehen (Test vergleicht).
 #>
+$script:AvListOrigin = 'Vorlage v3.16, e80761a9'
 $script:AvListFallback = @'
 {
   "format": 1,
@@ -4921,13 +4925,13 @@ $script:AvListFallback = @'
 function Get-AvList {
     param([string]$ProgDir)
     $j = $null
-    $src = 'eingebaute Kopie (SNAIL)'
+    $src = "eingebaute Kopie (SNAIL, Stand $($script:AvListOrigin))"
     if ($ProgDir) {
         $f = Join-Path (Join-Path $ProgDir 'tools') 'virenscanner.json'
         if (Test-Path -LiteralPath $f) {
             try { $j = [System.IO.File]::ReadAllText($f, [System.Text.Encoding]::UTF8) | ConvertFrom-Json } catch { $j = $null }
             if ($j -and [string]$j.format -eq '1' -and $j.ausnahmen -and $j.dienste) { $src = $f }
-            else { $j = $null; $src = "eingebaute Kopie (SNAIL; $f nicht lesbar oder unbekanntes Format)" }
+            else { $j = $null; $src = "eingebaute Kopie (SNAIL, Stand $($script:AvListOrigin); $f nicht lesbar oder unbekanntes Format)" }
         }
     }
     if (-not $j) { $j = $script:AvListFallback | ConvertFrom-Json }
@@ -5119,12 +5123,14 @@ function Invoke-AvExclusions {
  entfernten Installation. Die Wurzel selbst zaehlt nie.
 #>
 function Get-AvOrphans {
-    param([string[]]$Exclusions, [string[]]$Roots)
+    param([string[]]$Exclusions, [string[]]$Roots, [string[]]$Keep = @())
     $roots = @($Roots | ForEach-Object { ConvertTo-AvPath $_ } | Where-Object { $_ } | Select-Object -Unique)
+    $keep = @($Keep | ForEach-Object { ConvertTo-AvPath $_ } | Where-Object { $_ })
     $out = @()
     foreach ($e in @($Exclusions)) {
         $p = ConvertTo-AvPath $e
         if (-not $p -or $p -match '[*?%]') { continue }
+        if (@($keep | Where-Object { $_ -ieq $p }).Count -gt 0) { continue }
         $under = @($roots | Where-Object { $p.StartsWith($_ + '\', [StringComparison]::OrdinalIgnoreCase) })
         if ($under.Count -eq 0) { continue }
         if (-not (Test-Path -LiteralPath $p)) { $out += [string]$e }
@@ -5145,6 +5151,18 @@ function Remove-AvOrphans {
         Write-Log $t 'Warn'
         return $t
     }
+}
+
+# Ausnahmen, die WIPP gesetzt hat (C:\ProgramData\WIPP\defender-ausnahmen.json,
+# WIPP ab 1.13) bzw. die vor WIPP bestanden - SNAIL fasst sie nie an
+function Get-WippAvPaths {
+    param([string]$Path = $script:WippAvJson)
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return @() }
+    try {
+        $j = [System.IO.File]::ReadAllText($Path, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+        if ([string]$j.format -ne '1') { return @() }
+        return @(@($j.gesetzt_von_wipp) + @($j.vorhanden) | Where-Object { $_ } | ForEach-Object { [string]$_ })
+    } catch { return @() }
 }
 
 # Wurzeln fuer verwaiste Ausnahmen: Programmstamm, Datenstamm, Datenordner der Installationen
@@ -6263,7 +6281,7 @@ function Show-PerfDialog {
         $st = Get-AvStatus -List $list
         $av = Invoke-AvExclusions -List $list -ProgDir $plan.ProgDir -Paths $plan.Paths -CheckOnly -Status $st
         $orphans = @()
-        if ($st.Active -and $null -ne $st.Exclusions) { $orphans = @(Get-AvOrphans -Exclusions $st.Exclusions -Roots (Get-AvOrphanRoots)) }
+        if ($st.Active -and $null -ne $st.Exclusions) { $orphans = @(Get-AvOrphans -Exclusions $st.Exclusions -Roots (Get-AvOrphanRoots) -Keep (Get-WippAvPaths)) }
         $cfg = Read-InstalledConfig -ProgDir $plan.ProgDir -PhpExe $plan.PhpExe
     } finally { Set-Busy $false }
     $dbHost = if ($cfg -and $cfg.db) { [string]$cfg.db.host } else { '' }
