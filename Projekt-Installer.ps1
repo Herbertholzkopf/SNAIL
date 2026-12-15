@@ -4880,9 +4880,9 @@ function Test-Installation {
  Ausnahmen setzt SNAIL nur bei aktivem Defender (Add-MpPreference), bei
  anderen Virenscannern warnt es mit Produkt und Pfadliste.
  Herkunft der eingebauten Kopie: projektvorlage tools/virenscanner.json,
- v3.16 (db470e21) - bei Aenderungen der Vorlage mitziehen (Test vergleicht).
+ v3.16 (318c5668) - bei Aenderungen der Vorlage mitziehen (Test vergleicht).
 #>
-$script:AvListOrigin = 'Vorlage v3.16, db470e21'
+$script:AvListOrigin = 'Vorlage v3.16, 318c5668'
 $script:AvListFallback = @'
 {
   "format": 1,
@@ -5018,11 +5018,6 @@ $script:AvListFallback = @'
     {
       "dienst": "PSUAService",
       "produkt": "Panda / WatchGuard",
-      "art": "fremd"
-    },
-    {
-      "dienst": "HitmanPro.Alert",
-      "produkt": "Sophos HitmanPro",
       "art": "fremd"
     },
     {
