@@ -400,7 +400,9 @@ Erst prüfbar, wenn die Vorlage `extern.host` in `php bin\console info` liefert.
 | 24.4 | Ausnahme von Hand entfernen (`Remove-MpPreference -ExclusionPath …\Cache`), „Leistung prüfen …“ | Stand zeigt ⚠ für Cache, „Ausnahmen setzen“ trägt sie ein, „Prüfen“ danach ✓ |
 | 24.5 | Ordner `C:\AK\test` anlegen, als Ausnahme eintragen, Ordner löschen, „Leistung prüfen …“ | „Verwaiste entfernen (1)“, nach Rückfrage entfernt |
 | 24.6 | Defender per Gruppenrichtlinie verwaltet (lokale Ausnahmen werden nicht übernommen), falls verfügbar | ⚠ „Defender-Ausnahmen nicht gesetzt (… Gruppenrichtlinie …)“ mit den Pfaden; Lauf endet normal |
-| 24.7 | VM mit anderem Virenscanner (z. B. Sophos/ESET) bzw. Defender passiv | ⚠ „<Produkt> erkannt - dort Ausnahmen einrichten (nicht den Datenordner): …“; keine Defender-Änderung |
+| 24.7 | VM mit anderem Virenscanner (z. B. Sophos/ESET) bzw. Defender passiv | ⚠ „<Produkt> erkannt - dort Ausnahmen einrichten (nicht den Datenordner): …“; ℹ „… Defender-Ausnahmen werden trotzdem gesetzt“; `Get-MpPreference` zeigt die drei Ordner (nicht Data) |
+| 24.7a | Echtzeitschutz von Hand aus (`Set-MpPreference -DisableRealtimeMonitoring $true`), Programm wiederholen, danach wieder an | Ausnahmen gesetzt („Defender aus \| Defender - 3 Ausnahmen …“); nach dem Einschalten wirksam ohne neuen Lauf |
+| 24.7b | Server ohne Defender (Feature `Windows-Defender` entfernt) | ℹ „… (Add-MpPreference nicht verfuegbar) - keine Defender-Ausnahmen …“, Lauf endet normal |
 | 24.8 | Neuinstallation | `config.php`: `'host' => '127.0.0.1'`; Anwendung erreicht die Datenbank |
 | 24.9 | vorhandene Installation mit `'host' => 'localhost'`: „Prüfen“, dann „Leistung prüfen …“ → Häkchen db.host → „Uebernehmen“ → Ja | „Prüfen“ ⚠ „db.host = localhost - 127.0.0.1 empfohlen …“; danach `config.php` mit `127.0.0.1`, Sicherung `config.php.vor-snail-*`, Anwendung läuft |
 

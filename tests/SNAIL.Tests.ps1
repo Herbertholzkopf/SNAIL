@@ -731,9 +731,12 @@ function Set-MpFake([bool]$Installed = $true, [bool]$AvOn = $true, [string]$Mode
             [pscustomobject]@{ AMRunningMode = $script:Mp.Mode; AntivirusEnabled = $script:Mp.AvOn; RealTimeProtectionEnabled = $script:Mp.AvOn }
         }
     } else { Remove-Item -LiteralPath function:Get-MpComputerStatus -ErrorAction SilentlyContinue }
+    # ohne Defender gibt es auch Add-MpPreference nicht
+    if ($Installed) { Set-Item function:script:Add-MpPreference ${function:Add-MpPreferenceFake} }
+    else { Remove-Item -LiteralPath function:Add-MpPreference -ErrorAction SilentlyContinue }
 }
 function Get-MpPreference { [CmdletBinding()] param() [pscustomobject]@{ ExclusionPath = @($script:Mp.Ex) } }
-function Add-MpPreference { [CmdletBinding()] param([string[]]$ExclusionPath) $script:Mp.Added += $ExclusionPath; if ($script:Mp.Sticky) { foreach ($p in $ExclusionPath) { if (-not $script:Mp.Ex.Contains($p)) { $script:Mp.Ex.Add($p) } } } }
+function Add-MpPreferenceFake { [CmdletBinding()] param([string[]]$ExclusionPath) $script:Mp.Added += $ExclusionPath; if ($script:Mp.Sticky) { foreach ($p in $ExclusionPath) { if (-not $script:Mp.Ex.Contains($p)) { $script:Mp.Ex.Add($p) } } } }
 function Remove-MpPreference { [CmdletBinding()] param([string[]]$ExclusionPath) $script:Mp.Removed += $ExclusionPath; foreach ($p in $ExclusionPath) { [void]$script:Mp.Ex.Remove($p) } }
 function Get-Service { [CmdletBinding()] param([string]$Name) foreach ($r in $script:Mp.Running) { if ($r -like $Name) { [pscustomobject]@{ Name = $r; Status = 'Running' } } } }
 $avPaths = [pscustomobject]@{ Data = 'D:\AK\projekt\Data'; Cache = 'D:\AK\projekt\Cache'; Logs = 'D:\AK\projekt\Logs'; Temp = 'D:\AK\projekt\Temp' }
@@ -817,21 +820,31 @@ Test-Case 'Virenscanner: Gruppenrichtlinie (Eintrag wirkt nicht) und Fehler beim
         $r = Invoke-AvExclusions -List $avList -ProgDir 'C:\AK\projekt' -Paths $avPaths
         Assert ($r.Level -eq 'Warn' -and $r.Rows[-1].Text -match 'Zugriff verweigert') $r.Rows[-1].Text
     } finally {
-        Set-Item function:script:Add-MpPreference { [CmdletBinding()] param([string[]]$ExclusionPath) $script:Mp.Added += $ExclusionPath; if ($script:Mp.Sticky) { foreach ($p in $ExclusionPath) { if (-not $script:Mp.Ex.Contains($p)) { $script:Mp.Ex.Add($p) } } } }
+        Set-Item function:script:Add-MpPreference ${function:Add-MpPreferenceFake}
     }
 }
-Test-Case 'Virenscanner: anderer Scanner bzw. Defender passiv/aus -> nichts setzen, Warnung mit Produkt und Pfaden' {
+Test-Case 'Virenscanner: Ausnahmen IMMER setzen, wenn Defender da ist (auch passiv/aus); anderer Scanner zusaetzlich Warnung; ohne Defender nur Hinweis' {
     Set-MpFake -Mode 'Passive Mode' -Running @('SentinelAgent')
     $r = Invoke-AvExclusions -List $avList -ProgDir 'C:\AK\projekt' -Paths $avPaths
-    Assert-Equal 0 @($script:Mp.Added).Count 'Defender passiv: nichts eintragen'
-    Assert ($r.Level -eq 'Warn' -and $r.Summary -match '^SentinelOne erkannt - dort ausnehmen: C:\\AK\\projekt; D:\\AK\\projekt\\Temp; D:\\AK\\projekt\\Cache$') $r.Summary
+    Assert-Equal 3 @($script:Mp.Added).Count 'Defender passiv: trotzdem setzen'
+    Assert ($r.Level -eq 'Warn' -and $r.Summary -match 'SentinelOne erkannt - dort ausnehmen: C:\\AK\\projekt; D:\\AK\\projekt\\Temp; D:\\AK\\projekt\\Cache' -and $r.Summary -match 'Defender passiv' -and $r.Summary -match '3 Ausnahmen \(3 neu') $r.Summary
+    Assert (@($r.Rows | Where-Object { $_.Text -match 'trotzdem gesetzt' }).Count -eq 1) 'Hinweis passiv'
     Assert ($r.Summary -notmatch 'Data') 'Data nicht in der Liste'
     Set-MpFake -Mode 'Passive Mode'
     $r = Invoke-AvExclusions -List $avList -ProgDir 'C:\AK\projekt' -Paths $avPaths
-    Assert ($r.Level -eq 'Warn' -and $r.Summary -match 'aktiven Virenscanner') $r.Summary
+    Assert ($script:Mp.Added.Count -eq 3 -and $r.Level -eq 'Warn' -and @($r.Rows | Where-Object { $_.Text -match 'kein bekannter anderer Virenscanner' }).Count -eq 1) $r.Summary
+    Set-MpFake -AvOn $false
+    $r = Invoke-AvExclusions -List $avList -ProgDir 'C:\AK\projekt' -Paths $avPaths
+    Assert ($script:Mp.Added.Count -eq 3 -and $r.Level -eq 'Ok' -and $r.Summary -match '^Defender aus \| Defender - 3 Ausnahmen') $r.Summary
+    Set-MpFake -Throw $true
+    $r = Invoke-AvExclusions -List $avList -ProgDir 'C:\AK\projekt' -Paths $avPaths
+    Assert ($script:Mp.Added.Count -eq 3) ('Status nicht lesbar: trotzdem setzen - ' + $r.Summary)
     Set-MpFake -Installed $false
     $r = Invoke-AvExclusions -List $avList -ProgDir 'C:\AK\projekt' -Paths $avPaths
-    Assert ($r.Level -eq 'Info' -and $r.Summary -match '^kein Virenscanner erkannt') $r.Summary
+    Assert ($r.Level -eq 'Info' -and $r.Summary -match '^kein Virenscanner erkannt' -and $r.Rows[0].Text -match 'Add-MpPreference nicht verfuegbar') $r.Summary
+    Set-MpFake -Installed $false -Running @('ekrn')
+    $r = Invoke-AvExclusions -List $avList -ProgDir 'C:\AK\projekt' -Paths $avPaths
+    Assert ($r.Level -eq 'Warn' -and $r.Summary -match 'ESET erkannt' -and $r.Summary -match 'keine Defender-Ausnahmen') $r.Summary
     # Defender aktiv UND anderer Scanner: beides
     Set-MpFake -Running @('CSFalconService')
     $r = Invoke-AvExclusions -List $avList -ProgDir 'C:\AK\projekt' -Paths $avPaths

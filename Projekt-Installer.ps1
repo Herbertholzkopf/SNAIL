@@ -4877,8 +4877,10 @@ function Test-Installation {
  Erkennung wie windows-pruefung.ps1 (v3.16): Defender aktiv = AntivirusEnabled
  und AMRunningMode weder Passive noch EDR; andere Virenscanner = laufender
  Dienst aus der Liste (root\SecurityCenter2 gibt es auf Server nicht).
- Ausnahmen setzt SNAIL nur bei aktivem Defender (Add-MpPreference), bei
- anderen Virenscannern warnt es mit Produkt und Pfadliste.
+ Ausnahmen setzt SNAIL immer, wenn Add-MpPreference da ist - auch bei
+ passivem oder abgeschaltetem Defender (Entscheidung 15.12.: wird er spaeter
+ wieder aktiv, fehlen sie sonst); bei anderen Virenscannern warnt es
+ zusaetzlich mit Produkt und Pfadliste.
  Herkunft der eingebauten Kopie: projektvorlage tools/virenscanner.json,
  v3.16 (318c5668) - bei Aenderungen der Vorlage mitziehen (Test vergleicht).
 #>
@@ -5166,7 +5168,7 @@ function Get-AvTargets {
 #>
 function Get-AvStatus {
     param([Parameter(Mandatory)]$List)
-    $r = [pscustomobject]@{ Defender = 'fehlt'; Active = $false; Text = 'Microsoft Defender nicht installiert'; Others = @(); Infos = @(); Exclusions = $null }
+    $r = [pscustomobject]@{ Defender = 'fehlt'; Active = $false; CanSet = $false; Text = 'Microsoft Defender nicht installiert'; Others = @(); Infos = @(); Exclusions = $null }
     if (Get-Command Get-MpComputerStatus -ErrorAction SilentlyContinue) {
         try {
             $s = Get-MpComputerStatus -ErrorAction Stop
@@ -5179,7 +5181,10 @@ function Get-AvStatus {
             $r.Text = 'Microsoft Defender: Status nicht lesbar (' + $_.Exception.Message + ')'
         }
     }
-    if ($r.Active) {
+    # Entscheidung Andreas (15.12.): Ausnahmen IMMER setzen, wenn es technisch geht - auch
+    # bei passivem oder abgeschaltetem Defender (wird er spaeter wieder aktiv, fehlen sie sonst)
+    $r.CanSet = [bool](Get-Command Add-MpPreference -ErrorAction SilentlyContinue)
+    if ($r.CanSet) {
         try {
             $mp = Get-MpPreference -ErrorAction Stop
             $ex = @($mp.ExclusionPath | Where-Object { $_ } | ForEach-Object { [string]$_ })
@@ -5236,7 +5241,12 @@ function Invoke-AvExclusions {
         $parts += "$p erkannt - dort ausnehmen: $pathText"
     }
 
-    if ($st.Active) {
+    if ($st.CanSet) {
+        if (-not $st.Active) {
+            & $add 'Info' ($st.Text + ' - Defender-Ausnahmen werden trotzdem gesetzt (gelten, sobald Defender wieder aktiv ist).')
+            $parts += "Defender $($st.Defender)"
+            if ($st.Others.Count -eq 0 -and $st.Defender -eq 'passiv') { & $add 'Warn' ('Defender passiv, aber kein bekannter anderer Virenscanner erkannt - beim aktiven Virenscanner ausnehmen: ' + $pathText) }
+        }
         $ex = $st.Exclusions
         $readable = ($null -ne $ex)
         if (-not $readable) { $ex = @() }
@@ -5244,9 +5254,9 @@ function Invoke-AvExclusions {
         $missing = @($tg.Targets | Where-Object { -not (Test-AvCovered -Path $_.Path -Exclusions $ex) } | ForEach-Object { $_.Path })
         if ($CheckOnly) {
             $res.Missing = $missing
-            if (-not $readable) { & $add 'Info' ('Defender aktiv, Ausnahmen nicht lesbar (per Richtlinie verborgen?). Auszunehmen: ' + $pathText); $parts += 'Defender aktiv, Ausnahmen nicht lesbar' }
+            if (-not $readable) { & $add 'Info' ('Defender: Ausnahmen nicht lesbar (per Richtlinie verborgen?). Auszunehmen: ' + $pathText); $parts += 'Defender - Ausnahmen nicht lesbar' }
             elseif ($missing.Count -eq 0) { & $add 'Ok' ('Defender-Ausnahmen vorhanden: ' + $pathText); $parts += "Defender - $($res.Present.Count) Ausnahmen vorhanden" }
-            elseif ($BeforeRun) { & $add 'Info' ('Defender aktiv - Ausnahme fehlt noch fuer: ' + ($missing -join '; ') + ' (traegt der Lauf ein, ausser das Haekchen unten ist aus).'); $parts += 'Defender - es fehlen ' + $missing.Count + ' Ausnahmen' }
+            elseif ($BeforeRun) { & $add 'Info' ('Defender: Ausnahme fehlt noch fuer: ' + ($missing -join '; ') + ' (traegt der Lauf ein, ausser das Haekchen unten ist aus).'); $parts += 'Defender - es fehlen ' + $missing.Count + ' Ausnahmen' }
             else { & $add 'Warn' ('Keine Defender-Ausnahme fuer: ' + ($missing -join '; ') + " - setzen ueber 'Leistung pruefen ...' oder beim naechsten Lauf."); $parts += 'Defender - es fehlen ' + $missing.Count + ' Ausnahmen' }
         } else {
             $err = ''
@@ -5265,7 +5275,7 @@ function Invoke-AvExclusions {
                 $res.Added = @($missing | Where-Object { Test-AvCovered -Path $_ -Exclusions $after })
             }
             if ($res.Missing.Count -gt 0) {
-                $why = if ($err) { "Fehler: $err" } else { 'nach dem Eintragen nicht wirksam - Ausnahmen per Gruppenrichtlinie/Intune verwaltet oder Manipulationsschutz?' }
+                $why = if ($err) { "Fehler: $err - Defender-Dienst fehlt oder ist deinstalliert?" } else { 'nach dem Eintragen nicht wirksam - Ausnahmen per Gruppenrichtlinie/Intune verwaltet oder Manipulationsschutz?' }
                 & $add 'Warn' ('Defender-Ausnahmen nicht gesetzt (' + $why + '). Dort bzw. von Hand eintragen: ' + ($res.Missing -join '; '))
                 $parts += 'Defender - Ausnahmen NICHT gesetzt: ' + ($res.Missing -join '; ')
             } else {
@@ -5275,12 +5285,9 @@ function Invoke-AvExclusions {
                 $parts += "Defender - $n Ausnahmen ($($res.Added.Count) neu, $($res.Present.Count) vorhanden)$how"
             }
         }
-    } elseif ($st.Defender -eq 'passiv' -or $st.Defender -eq 'unbekannt') {
-        & $add 'Warn' ($st.Text + ' - Ausnahmen beim aktiven Virenscanner einrichten: ' + $pathText)
-        if ($st.Others.Count -eq 0) { $parts += "$($st.Text) - Ausnahmen beim aktiven Virenscanner: $pathText" }
     } else {
-        & $add 'Info' ($st.Text + $(if ($st.Others.Count -eq 0) { ', kein bekannter anderer Virenscanner - falls doch einer laeuft, dort ausnehmen: ' + $pathText } else { '' }))
-        if ($st.Others.Count -eq 0) { $parts += "kein Virenscanner erkannt ($($st.Text))" }
+        & $add 'Info' ($st.Text + ' (Add-MpPreference nicht verfuegbar) - keine Defender-Ausnahmen' + $(if ($st.Others.Count -eq 0) { ', kein bekannter anderer Virenscanner - falls doch einer laeuft, dort ausnehmen: ' + $pathText } else { '' }))
+        if ($st.Others.Count -eq 0) { $parts += "kein Virenscanner erkannt ($($st.Text))" } else { $parts += 'Defender nicht verfuegbar - keine Defender-Ausnahmen' }
     }
 
     $res.Rows = $rows.ToArray()
@@ -6453,7 +6460,7 @@ function Show-PerfDialog {
         $st = Get-AvStatus -List $list
         $av = Invoke-AvExclusions -List $list -ProgDir $plan.ProgDir -Paths $plan.Paths -CheckOnly -Status $st
         $orphans = @()
-        if ($st.Active -and $null -ne $st.Exclusions) { $orphans = @(Get-AvOrphans -Exclusions $st.Exclusions -Roots (Get-AvOrphanRoots) -Keep (Get-WippAvPaths)) }
+        if ($st.CanSet -and $null -ne $st.Exclusions) { $orphans = @(Get-AvOrphans -Exclusions $st.Exclusions -Roots (Get-AvOrphanRoots) -Keep (Get-WippAvPaths)) }
         $cfg = Read-InstalledConfig -ProgDir $plan.ProgDir -PhpExe $plan.PhpExe
     } finally { Set-Busy $false }
     $dbHost = if ($cfg -and $cfg.db) { [string]$cfg.db.host } else { '' }
@@ -6480,7 +6487,7 @@ function Show-PerfDialog {
     $d.Controls.Add($tb)
     $missing = @($av.Missing)
     $bSet = New-Ctl System.Windows.Forms.Button $d 16 292 230 30 'Ausnahmen setzen'
-    $bSet.Enabled = ($st.Active -and ($missing.Count -gt 0 -or $null -eq $st.Exclusions))
+    $bSet.Enabled = ($st.CanSet -and ($missing.Count -gt 0 -or $null -eq $st.Exclusions))
     $bOrph = New-Ctl System.Windows.Forms.Button $d 254 292 230 30 ('Verwaiste entfernen (' + $orphans.Count + ')')
     $bOrph.Enabled = ($orphans.Count -gt 0)
     $chkHost = New-Ctl System.Windows.Forms.CheckBox $d 16 336 560 22 'db.host in der config.php auf 127.0.0.1 umstellen (vorher Sicherung)'
