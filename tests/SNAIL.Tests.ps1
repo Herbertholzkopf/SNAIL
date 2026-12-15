@@ -1127,10 +1127,45 @@ Test-Case 'Get-DefaultDbNames / Test-PgIdentifier / Test-ServiceKey' {
 Write-Host "`n== services.json"
 $sd = Join-Path $Vorlage 'src/Support/ServiceDirectory.php'
 function Test-WithVorlage([string]$Path) {
-    $code = 'require $argv[1]; $d = json_decode(preg_replace("/^\xEF\xBB\xBF/", "", file_get_contents($argv[2])), true); echo json_encode(App\Support\ServiceDirectory::parse($d), JSON_UNESCAPED_UNICODE);'
+    # ab v3.19.1 braucht ServiceDirectory die Klasse DmsNeeds (daneben)
+    $code = '$n = dirname($argv[1]) . "/DmsNeeds.php"; if (is_file($n)) { require $n; } require $argv[1]; $d = json_decode(preg_replace("/^\xEF\xBB\xBF/", "", file_get_contents($argv[2])), true); echo json_encode(App\Support\ServiceDirectory::parse($d), JSON_UNESCAPED_UNICODE);'
     return (Invoke-Php $code @($sd, $Path) | ConvertFrom-Json)
 }
 $svcA = [pscustomobject]@{ Key = 'olaf'; Name = 'Olaf'; Icon = 'package'; Tone = 'info'; Description = 'Warenwirtschaft' }
+Test-Case 'dms_braucht (F2): Liste aus info pruefen - fehlt = entfernen, info nicht lesbar = nicht anfassen, Ungueltiges faellt weg' {
+    Assert ($null -eq (ConvertTo-DmsNeeds -Info $null)) 'info nicht lesbar'
+    Assert-Equal 'remove' (ConvertTo-DmsNeeds -Info ([pscustomobject]@{ service = 'x' })).Action 'aelterer Stand'
+    $r = ConvertTo-DmsNeeds -Info ('{"dms_braucht":[]}' | ConvertFrom-Json)
+    Assert ($r.Action -eq 'set' -and @($r.List).Count -eq 0 -and @($r.Hints).Count -eq 0) 'leer'
+    $j = '{"dms_braucht":[{"faehigkeit":"kontakte_lesen","grund":"Der Mahnlauf liest nachts die Anschriften."},{"faehigkeit":"kontakte_lesen","grund":"doppelt doppelt doppelt"},{"faehigkeit":"Gross","grund":"zehn Zeichen und mehr"},{"faehigkeit":"akten_lesen","grund":"kurz"},{"faehigkeit":"x_y","grund":"mit <b>Tag</b> darin"},{"faehigkeit":"akten_lesen","grund":"Ablage der Rechnungen als Akte."}]}'
+    $r = ConvertTo-DmsNeeds -Info ($j | ConvertFrom-Json)
+    Assert-Equal 'kontakte_lesen,akten_lesen' (@($r.List | ForEach-Object { $_.faehigkeit }) -join ',')
+    Assert ($r.Hints[0] -match '^dms_braucht: 4 ungueltige') ($r.Hints -join ' | ')
+    $many = '{"dms_braucht":[' + ((1..12 | ForEach-Object { '{"faehigkeit":"f' + [char](96 + $_) + 'x","grund":"Grund fuer Nummer ' + $_ + '"}' }) -join ',') + ']}'
+    Assert-Equal 10 @((ConvertTo-DmsNeeds -Info ($many | ConvertFrom-Json)).List).Count 'hoechstens 10'
+}
+Test-Case 'dms_braucht (F2): Merge-ServicesJson setzt Liste bzw. [], entfernt bei aelterem Stand, laesst bei unbekannt; Vorlage liest es' {
+    $need = ConvertTo-DmsNeeds -Info ('{"dms_braucht":[{"faehigkeit":"kontakte_lesen","grund":"Der Mahnlauf liest nachts die Anschriften."}]}' | ConvertFrom-Json)
+    $t = Merge-ServicesJson -Tree $null -Service $svcA -Installation ([pscustomobject]@{ Key = 'muster'; Name = 'Muster GmbH'; Url = 'https://olaf.muster.de/'; DmsNeeds = $need })
+    $t = Merge-ServicesJson -Tree $t -Service $svcA -Installation ([pscustomobject]@{ Key = 'leer'; Name = 'Leer AG'; Url = 'https://olaf.leer.de/'; DmsNeeds = (ConvertTo-DmsNeeds -Info ('{"dms_braucht":[]}' | ConvertFrom-Json)) })
+    $f = Join-Path $tmp 'services-dmsneeds.json'
+    $text = ConvertTo-ServicesJsonText -Tree $t
+    [System.IO.File]::WriteAllText($f, $text)
+    $raw = Get-Content -Raw $f | ConvertFrom-Json
+    Assert-Equal 'kontakte_lesen' $raw.services[0].installations[0].dms_braucht[0].faehigkeit 'Eintrag (nicht abgeschnitten)'
+    Assert ($text -match '"dms_braucht":\s*\[\s*\]') 'leere Liste als []'
+    # zweiter Lauf: Datei lesen, unbekannt -> bleibt; aelterer Stand -> entfernt
+    $t2 = Merge-ServicesJson -Tree (Read-ServicesJson $f) -Service $svcA -Installation ([pscustomobject]@{ Key = 'muster'; Name = 'Muster GmbH'; Url = 'https://olaf.muster.de/'; DmsNeeds = $null })
+    Assert-Equal $text (ConvertTo-ServicesJsonText $t2) 'info nicht lesbar: unveraendert'
+    $t3 = Merge-ServicesJson -Tree (Read-ServicesJson $f) -Service $svcA -Installation ([pscustomobject]@{ Key = 'muster'; Name = 'Muster GmbH'; Url = 'https://olaf.muster.de/'; DmsNeeds = (ConvertTo-DmsNeeds -Info ([pscustomobject]@{ a = 1 })) })
+    Assert (-not ((ConvertTo-ServicesJsonText $t3) -match 'kontakte_lesen')) 'aelterer Stand: entfernt'
+    $p = Test-WithVorlage $f
+    Assert ($null -eq $p.error) "Vorlage: $($p.error)"
+    if ((Get-Content -Raw $sd) -match 'dms_braucht') {
+        Assert-Equal 'kontakte_lesen' $p.services[0].installations[0].dms_braucht[0].faehigkeit 'Vorlage liest die Liste'
+        Assert-Equal 0 @($p.services[0].installations[1].dms_braucht).Count 'Vorlage: [] = braucht nichts'
+    } else { Write-Host '         (Vorlage ohne dms_braucht - nur Lesbarkeit geprueft)' }
+}
 Test-Case 'Merge-ServicesJson: werner aus dem Katalog -> name werner, description DMS, Vorlage liest es' {
     $t = Merge-ServicesJson -Tree $null -Service $catalog.Services['werner'] -Installation ([pscustomobject]@{ Key = 'muster'; Name = 'Muster GmbH'; Url = 'http://localhost:21100/' })
     $f = Join-Path $tmp 'services-werner.json'
@@ -2339,6 +2374,28 @@ if (-not $PgPassword) {
         $p = Test-WithVorlage $plan.ServicesJson
         Assert ($null -eq $p.error) "Vorlage: $($p.error)"
         Assert-Equal 'http://localhost:21100/' $p.services[0].installations[0].url
+    }
+    Test-Case 'dms_braucht (F2) gegen die echte Konsole: info -> services.json, Vorlage liest es' {
+        $info = Get-ProgramInfo -Plan $plan
+        Assert ($null -ne $info) 'info lesbar'
+        if (-not $info.PSObject.Properties['dms_braucht']) {
+            Assert-Equal 'remove' (ConvertTo-DmsNeeds -Info $info).Action 'aelterer Stand: Feld entfernen'
+            Write-Host '         (Vorlage ohne dms_braucht in info)'
+            return
+        }
+        $f = Join-Path (Join-Path $plan.ProgDir 'config/projekt') 'dms_braucht.json'
+        New-Item -ItemType Directory -Path (Split-Path -Parent $f) -Force | Out-Null
+        try {
+            [System.IO.File]::WriteAllText($f, '{"format":1,"braucht":[{"faehigkeit":"kontakte_lesen","grund":"Der Mahnlauf liest nachts die Anschriften."}]}')
+            $r = Update-ServicesJson -Plan $plan
+            Assert $r.Ok $r.Text
+            $p = Test-WithVorlage $plan.ServicesJson
+            Assert-Equal 'kontakte_lesen' $p.services[0].installations[0].dms_braucht[0].faehigkeit 'aus info'
+            Remove-Item -LiteralPath $f
+            $r = Update-ServicesJson -Plan $plan
+            $p = Test-WithVorlage $plan.ServicesJson
+            Assert ($r.Ok -and $null -ne $p.services[0].installations[0].dms_braucht -and @($p.services[0].installations[0].dms_braucht).Count -eq 0) 'ohne Datei: []'
+        } finally { Remove-Item -LiteralPath $f -ErrorAction SilentlyContinue }
     }
     Test-Case 'Einrichtungsschritte gegen die echte Konsole (Vorlage ab v2.75): einmal ausfuehren, Fehler wiederholen, nie fatal' {
         if (-not (Test-ProgramSetupSupport -Plan $plan)) {

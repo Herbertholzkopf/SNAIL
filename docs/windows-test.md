@@ -33,7 +33,7 @@ Verwendete Installationen (Ports = Vorschläge auf einem frischen Server):
 
 | # | Schritt | Erwartet |
 |---|---|---|
-| 1.1 | SNAIL starten | UAC, Fenster „SNAIL 7.15“, Kopf „[ 1 Auswahl ] 2 Angaben 3 Prüfen 4 Installation 5 Fertig“; „Auf diesem Server installiert“ **leer**; Katalog: Projektvorlage, werner (Beschreibung „DMS“), Auftragsprogramm (Beschreibung „Aufträge und Baustellen“), ASK Besucher („Besucheranmeldung“), Lotte („Vertrieb und Lager“), Gertrud, Hildegard, Manfred, Movie-Manager3, Norbert, Olaf, Renate (mit Logos, wo vorhanden). Keine rote Meldung |
+| 1.1 | SNAIL starten | UAC, Fenster „SNAIL 7.16“, Kopf „[ 1 Auswahl ] 2 Angaben 3 Prüfen 4 Installation 5 Fertig“; „Auf diesem Server installiert“ **leer**; Katalog: Projektvorlage, werner (Beschreibung „DMS“), Auftragsprogramm (Beschreibung „Aufträge und Baustellen“), ASK Besucher („Besucheranmeldung“), Lotte („Vertrieb und Lager“), Gertrud, Hildegard, Manfred, Movie-Manager3, Norbert, Olaf, Renate (mit Logos, wo vorhanden). Keine rote Meldung |
 | 1.2 | `icacls C:\ProgramData\SNAIL` | nur Administratoren und SYSTEM `(OI)(CI)(F)`, keine geerbten Einträge |
 | 1.3 | „Projektvorlage“ wählen → „Weiter“ | Seite „Angaben: Projektvorlage neu installieren“; Mandant „(neuer Mandant)“, Schlüssel `standard`, Port **21100** (bzw. erster freier dahinter) mit grünem „frei“, Upload-Grenze 250, Admin `admin`/`Administrator` |
 | 1.4 | Ansehen: Datenordner und Kasten rechts unten | Datenordner `D:\AK\projekt` – **ohne D:** `C:\AKDaten\projekt`; Kasten: „Ordner/Site/Pool: projekt (erste Installation des Dienstes)“, Programm `C:\AK\projekt`, Datenbank `projekt` / Rolle `projekt_user`, Aufgabe `\AK\projekt Aufgabenplanung` |
@@ -165,7 +165,7 @@ Datenbank und Rolle folgen aus dem Ordner (`-` → `_`): Mandant `kol-a` und Man
 | # | Schritt | Erwartet |
 |---|---|---|
 | 10.1 | Je Installation (A, B, C und ggf. abbruch/fehler): `powershell -ExecutionPolicy Bypass -File C:\AK\<Ordner>\tools\windows-pruefung.ps1 -Url http://localhost:<Port>` | jeweils **0 Fehler** (Warnungen notieren) |
-| 10.2 | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\SNAIL\Build-Projekt-Installer.ps1` | `C:\SNAIL\Projekt-Installer.exe`; Eigenschaften → Details: Produkt „SNAIL …“, Version 7.15.0.0 |
+| 10.2 | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\SNAIL\Build-Projekt-Installer.ps1` | `C:\SNAIL\Projekt-Installer.exe`; Eigenschaften → Details: Produkt „SNAIL …“, Version 7.16.0.0 |
 | 10.3 | EXE per Doppelklick, A wiederholen | UAC, Fenster wie 1.1; Lauf ✓, windows-pruefung läuft unter powershell.exe 5.1 |
 
 ## 11 app.key (SNAIL 7.3)
@@ -405,6 +405,14 @@ Erst prüfbar, wenn die Vorlage `extern.host` in `php bin\console info` liefert.
 | 24.7b | Server ohne Defender (Feature `Windows-Defender` entfernt) | ℹ „… (Add-MpPreference nicht verfuegbar) - keine Defender-Ausnahmen …“, Lauf endet normal |
 | 24.8 | Neuinstallation | `config.php`: `'host' => '127.0.0.1'`; Anwendung erreicht die Datenbank |
 | 24.9 | vorhandene Installation mit `'host' => 'localhost'`: „Prüfen“, dann „Leistung prüfen …“ → Häkchen db.host → „Uebernehmen“ → Ja | „Prüfen“ ⚠ „db.host = localhost - 127.0.0.1 empfohlen …“; danach `config.php` mit `127.0.0.1`, Sicherung `config.php.vor-snail-*`, Anwendung läuft |
+
+## 25 Fähigkeiten vom DMS melden (SNAIL 7.16, Vorlage ≥ v3.19.1)
+
+| # | Schritt | Erwartet |
+|---|---|---|
+| 25.1 | Programm (Vorlage ≥ v3.19.1) ohne `config\projekt\dms_braucht.json` wiederholen | `C:\AK\services.json`: bei der Installation `"dms_braucht": []`; „Fertig“ ohne Zeile „DMS braucht“ |
+| 25.2 | `config\projekt\dms_braucht.json` mit `{"format":1,"braucht":[{"faehigkeit":"kontakte_lesen","grund":"Der Mahnlauf liest nachts die Anschriften."}]}` anlegen, wiederholen | services.json mit dem Eintrag; „Fertig“: „DMS braucht: kontakte_lesen   (im DMS freischalten)“; werner zeigt die Fähigkeit beim Programm |
+| 25.3 | Programm mit älterer Vorlage (< v3.19.1) aktualisieren | `dms_braucht` bei dieser Installation entfernt; andere Installationen unverändert |
 
 ## Ergebnis festhalten
 

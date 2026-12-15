@@ -1,6 +1,6 @@
 ﻿<#
 ================================================================================
- SNAIL - Simple New-project Automation & Installation Launcher  -  Version 7.15
+ SNAIL - Simple New-project Automation & Installation Launcher  -  Version 7.16
 ================================================================================
  Installiert und aktualisiert Anwendungen auf Basis der "projektvorlage"
  (PHP 8.5+, IIS, PostgreSQL 18, config.php) auf einem Windows Server, der vorher
@@ -140,7 +140,7 @@ if (-not $NoRelaunch) {
 # ==============================================================================
 
 $script:AppTitle   = 'SNAIL'
-$script:AppVersion = '7.15'
+$script:AppVersion = '7.16'
 $script:FormatVersion = 1        # Format des Katalogs, der services.json und der WIPP-Dateien
 
 $script:JsonPath   = Join-Path $script:SelfDir 'projekte.json'
@@ -1662,6 +1662,14 @@ function Merge-ServicesJson {
         if ([string]$Installation.ExternUrl) { $own['extern_url'] = [string]$Installation.ExternUrl }
         elseif ($own.Contains('extern_url')) { $own.Remove('extern_url') }
     }
+    # dms_braucht (F2, Vorlage v3.19.1): Liste aus info; $null = nicht anfassen (info nicht lesbar),
+    # Action remove = Programm kennt es nicht (aelterer Stand), set = Liste (auch leer) eintragen
+    if ($Installation.PSObject.Properties['DmsNeeds'] -and $null -ne $Installation.DmsNeeds) {
+        $dn = $Installation.DmsNeeds
+        if ($dn.Action -eq 'set') {
+            $own['dms_braucht'] = @(foreach ($e in @($dn.List)) { [ordered]@{ faehigkeit = [string]$e.faehigkeit; grund = [string]$e.grund } })
+        } elseif ($dn.Action -eq 'remove' -and $own.Contains('dms_braucht')) { $own.Remove('dms_braucht') }
+    }
     # "installations" ans Ende des Dienst-Eintrags, wie im Beispiel der Vorlage
     if ($svc.Contains('installations')) { $svc.Remove('installations') }
     $svc['installations'] = $insts
@@ -1741,7 +1749,8 @@ function Write-FileAtomic {
 function ConvertTo-ServicesJsonText {
     param([Parameter(Mandatory)]$Tree)
     # -InputObject statt Pipeline: sonst wuerde eine Liste aufgefaltet
-    return (ConvertTo-Json -InputObject $Tree -Depth 5)
+    # Tiefe 8: services -> Dienst -> installations -> Installation -> dms_braucht -> Eintrag (F2)
+    return (ConvertTo-Json -InputObject $Tree -Depth 8)
 }
 
 <#
@@ -1783,8 +1792,14 @@ function Update-ServicesJson {
         $localUrl = if ($Plan.DmsRole -eq 'provider' -and $inst.Port -gt 0) { "http://localhost:$($inst.Port)/" } else { '' }
         $ext = Get-ExternState -ExternHost $(if ($inst.Instance) { $inst.Instance.ExternHost } else { $null }) -AppUrl $inst.Url
         if ($ext.Known -and -not $ext.Ok) { $hints.Add($ext.Text) }
+        $dmsNeeds = ConvertTo-DmsNeeds -Info (Get-ProgramInfo -Plan $Plan)
+        if ($dmsNeeds) {
+            foreach ($h in $dmsNeeds.Hints) { $hints.Add($h) }
+            if ($dmsNeeds.Action -eq 'set') { Write-Log ('dms_braucht: ' + $(if (@($dmsNeeds.List).Count) { (@($dmsNeeds.List | ForEach-Object { $_.faehigkeit }) -join ', ') } else { 'keine' })) }
+            if ($script:Result -is [hashtable]) { $script:Result.DmsNeeds = $dmsNeeds }
+        }
         $tree = Merge-ServicesJson -Tree $tree -Service $inst.Service -LogoRel $logoRel `
-            -Installation ([pscustomobject]@{ Key = $inst.Key; Name = $inst.Name; Url = $inst.Url; LocalUrl = $localUrl; ExternUrl = $ext.Url })
+            -Installation ([pscustomobject]@{ Key = $inst.Key; Name = $inst.Name; Url = $inst.Url; LocalUrl = $localUrl; ExternUrl = $ext.Url; DmsNeeds = $dmsNeeds })
         # Programm mit Anmeldung ueber das DMS: dessen local_url nachtragen, falls sie fehlt
         if ($Plan.DmsRole -eq 'dms' -and $Plan.Dms -and $Plan.Dms.Port -gt 0) {
             if (Set-ServicesLocalUrl -Tree $tree -ServiceKey $Plan.Dms.ServiceKey -InstKey $Plan.Dms.Key -LocalUrl ("http://localhost:{0}/" -f $Plan.Dms.Port)) {
@@ -2336,6 +2351,47 @@ function Get-ExternState {
         return [pscustomobject]@{ Known = $true; Ok = $false; Host = $h; Url = $null; Text = "Externe Adresse: '$h' ist derselbe Host wie app.url - services.json und IIS bleiben unveraendert." }
     }
     return [pscustomobject]@{ Known = $true; Ok = $true; Host = $h; Url = "https://$h/"; Text = "Externe Adresse: $h (services.json extern_url https://$h/)." }
+}
+
+<#
+ Faehigkeiten vom DMS (F2, Vorlage v3.19.1, docs/plan-faehigkeiten-meldung.md):
+ info liefert "dms_braucht" = [{faehigkeit, grund}] (immer, auch []). SNAIL
+ traegt die Liste je Installation als installations[].dms_braucht in die
+ services.json ein; werner zeigt sie dem Admin zum Freischalten. Gleiche
+ Regeln wie die Vorlage: faehigkeit ^[a-z][a-z_]{1,39}$, grund 10-200 Zeichen
+ ohne < > und Steuerzeichen, hoechstens 10, keine Doppel - Ungueltiges faellt
+ weg (Hinweis).
+ Ergebnis: $null = info nicht lesbar (services.json nicht anfassen),
+ Action remove (info ohne Schluessel: aelterer Stand) bzw. set mit List.
+#>
+function Get-ProgramInfo {
+    param([Parameter(Mandatory)]$Plan)
+    $console = Join-Path (Join-Path $Plan.ProgDir 'bin') 'console'
+    if (-not $Plan.PhpExe -or -not (Test-Path -LiteralPath $console)) { return $null }
+    try {
+        $r = Invoke-ExeCapture -FilePath $Plan.PhpExe -ArgumentList (ConvertTo-CmdArgs @($console, 'info')) -WorkingDirectory $Plan.ProgDir -Utf8Output -TimeoutSec 60
+        $pos = $r.Output.IndexOf('{')
+        if ($r.ExitCode -ne 0 -or $pos -lt 0) { return $null }
+        return ($r.Output.Substring($pos) | ConvertFrom-Json)
+    } catch { return $null }
+}
+
+function ConvertTo-DmsNeeds {
+    param($Info)
+    if ($null -eq $Info) { return $null }
+    if (-not $Info.PSObject.Properties['dms_braucht']) { return [pscustomobject]@{ Action = 'remove'; List = @(); Hints = @() } }
+    $list = New-Object System.Collections.Generic.List[object]
+    $bad = 0
+    foreach ($e in @($Info.dms_braucht | Where-Object { $null -ne $_ })) {
+        $f = [string]$e.faehigkeit; $g = ([string]$e.grund).Trim()
+        $ok = ($f -cmatch '^[a-z][a-z_]{1,39}$') -and $g.Length -ge 10 -and $g.Length -le 200 -and $g -notmatch '[<>\x00-\x1F\x7F]'
+        if ($ok -and @($list | Where-Object { $_.faehigkeit -ceq $f }).Count -gt 0) { $ok = $false }
+        if ($ok -and $list.Count -ge 10) { $ok = $false }
+        if ($ok) { $list.Add([pscustomobject]@{ faehigkeit = $f; grund = $g }) } else { $bad++ }
+    }
+    $hints = @()
+    if ($bad -gt 0) { $hints += "dms_braucht: $bad ungueltige(r) Eintrag/Eintraege aus info nicht uebernommen (faehigkeit a-z und _, grund 10-200 Zeichen, hoechstens 10, keine Doppel)." }
+    return [pscustomobject]@{ Action = 'set'; List = $list.ToArray(); Hints = $hints }
 }
 
 # Zweite IIS-Bindung fuer den externen Host: nur wenn die Website auf diesem Port schon an
@@ -5501,6 +5557,7 @@ function Invoke-Installation {
         DmsAdmins = $null
         Setup = $null
         Av = $null
+        DmsNeeds = $null
     }
     $rows = New-Object System.Collections.Generic.List[object]
     $steps = Get-StepPlan -Plan $Plan
@@ -6805,6 +6862,9 @@ function Get-FinishAccess {
     }
     if ($r.Setup -and $r.Setup.Ran) {
         $lines.Add(("Einrichtung: {0}" -f $r.Setup.Summary))
+    }
+    if ($r.DmsNeeds -and $r.DmsNeeds.Action -eq 'set' -and @($r.DmsNeeds.List).Count -gt 0) {
+        $lines.Add(("DMS braucht: {0}   (im DMS freischalten)" -f (@($r.DmsNeeds.List | ForEach-Object { $_.faehigkeit }) -join ', ')))
     }
     if ($r.Av -and $r.Av.Summary) {
         $lines.Add(("Virenscanner: {0}" -f $r.Av.Summary))

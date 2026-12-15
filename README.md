@@ -6,7 +6,7 @@ Ein grafischer Assistent für Windows Server, der Anwendungen auf Basis der **pr
 
 Den Server richtet vorher **[WIPP](../WIPP)** ein (IIS, PHP, PostgreSQL, pgAdmin, optional Python). SNAIL liest dessen Schnittstellendateien unter `C:\ProgramData\WIPP` und funktioniert ohne sie auch auf einem anders eingerichteten Server. Der Vertrag zwischen SNAIL und den Anwendungen steht in der projektvorlage unter `docs/03-installation-betrieb.md`.
 
-Aktueller Stand: **SNAIL 7.15**. SNAIL 7 ist nur für die projektvorlage (PostgreSQL, `config.php`); MySQL und `.env` gibt es nicht mehr. Entfernen von Installationen gehört bewusst nicht zum Umfang.
+Aktueller Stand: **SNAIL 7.16**. SNAIL 7 ist nur für die projektvorlage (PostgreSQL, `config.php`); MySQL und `.env` gibt es nicht mehr. Entfernen von Installationen gehört bewusst nicht zum Umfang.
 
 ## Katalog und Server
 
@@ -375,6 +375,15 @@ Ohne Einstellungen beendet IIS einen App-Pool nach 20 min Leerlauf; die erste Se
 | php.ini: `opcache.enable` 1, `memory_consumption` ≥ 256, `max_accelerated_files` ≥ 20000, `validate_timestamps` 1, `revalidate_freq` 60, `realpath_cache_size` ≥ 4096K, `realpath_cache_ttl` ≥ 600, **kein** `opcache.file_cache` | wie links | **setzt WIPP** (ab 1.11.4, Option „OPcache“; realpath und das Auskommentieren von `file_cache` immer); SNAIL liest die Werte mit `php.exe` (`ini_get`) und warnt auf „Prüfen“, `file_cache` gilt bei leerem `ini_get` als nicht gesetzt |
 
 Aufwärm-URL ist `GET /aufwaermen` (Vorlage ab 1.64, `Router::NO_SESSION`, schreibt nichts, übersetzt das ganze Programm in den OPcache; Antwort wertet IIS nicht aus). SNAIL nimmt sie, wenn sie in `config\routes.php` des Programms steht (Schlüssel `'GET /aufwaermen'`; bis 7.12.3 wurde diese Form nicht erkannt und immer `/login` gesetzt), sonst `/login`; beim nächsten Lauf nach einem Update der Vorlage wird umgestellt. Die Werte stehen auch in der Vorlage, `docs/03` „Kaltstart nach Leerlauf“, und `windows-pruefung.ps1` prüft sie. Der Vertrag mit den Programmen (`services.json`, Konsolenausgaben, `config.example.php`) ändert sich nicht.
+
+## Fähigkeiten vom DMS melden (7.16, Vorlage ab v3.19.1)
+
+Plan in der Vorlage: `docs/plan-faehigkeiten-meldung.md`. Ein Programm erklärt in `config/projekt/dms_braucht.json`, welche Fähigkeiten es im DMS (werner) freigeschaltet braucht; `php bin\console info` gibt die geprüften Einträge **immer** als `dms_braucht` aus (`[{"faehigkeit": "kontakte_lesen", "grund": "…"}]`, auch `[]`).
+
+- **SNAIL** liest bei jedem Lauf im Schritt `services.json` die `info` des gerade kopierten Programmstands und schreibt die Liste je Installation nach `installations[].dms_braucht` (neben `local_url`/`extern_url`). Nie aus der ZIP-Datei – so prüft nur das Programm, und „Wiederholen“ ohne ZIP geht auch.
+- **Werte:** Liste (auch `[]` = braucht nichts). `info` ohne Schlüssel (ältere Vorlage) → Feld entfernen (kein veralteter Stand); `info` nicht lesbar → Feld bleibt, wie es ist.
+- **Prüfung** wie in der Vorlage (`DmsNeeds`): `faehigkeit` `^[a-z][a-z_]{1,39}$`, `grund` 10–200 Zeichen ohne `< >` und Steuerzeichen, höchstens 10, keine Doppel – Ungültiges fällt weg (⚠ auf „Fertig“).
+- **Fertig:** `DMS braucht: kontakte_lesen, …   (im DMS freischalten)`, wenn die Liste nicht leer ist. SNAIL schaltet nichts frei – das macht der Administrator im DMS, das die Liste mit `ServiceDirectory::dmsNeeds()` liest.
 
 ## Virenscanner-Ausnahmen (7.15)
 
